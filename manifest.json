@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "Domain Tab Grouper",
+  "version": "1.5.0",
+  "description": "Group and organize tabs by domain with sorting, rules, and duplicate cleanup.",
+  "permissions": ["tabs", "tabGroups", "contextMenus", "storage"],
+  "background": {
+    "service_worker": "service-worker.js"
+  },
+  "options_page": "options.html",
+  "commands": {
+    "group-window": {
+      "suggested_key": {
+        "default": "Alt+Shift+G",
+        "mac": "Alt+Shift+G"
+      },
+      "description": "Group tabs in the current window by domain"
+    }
+  },
+  "action": {
+    "default_title": "Group tabs by domain",
+    "default_popup": "popup.html"
+  }
+}

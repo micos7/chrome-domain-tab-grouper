@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Domain Tab Grouper</title>
+    <link rel="stylesheet" href="popup.css">
+  </head>
+  <body>
+    <main>
+      <h1>Domain Tab Grouper</h1>
+      <label for="sort-mode">Default order for groups</label>
+      <select id="sort-mode">
+        <option value="manual">Manual (keep my order)</option>
+        <option value="opened-newest">Opened newest first</option>
+        <option value="opened-oldest">Opened oldest first</option>
+        <option value="title-asc">Title A–Z</option>
+        <option value="title-desc">Title Z–A</option>
+        <option value="url-asc">URL A–Z</option>
+        <option value="url-desc">URL Z–A</option>
+        <option value="recent-first">Recently used first</option>
+        <option value="recent-last">Least recently used first</option>
+      </select>
+      <button id="group-tabs" type="button">Group tabs by domain</button>
+      <div class="button-row">
+        <button id="collapse-groups" class="secondary" type="button">Collapse all</button>
+        <button id="expand-groups" class="secondary" type="button">Expand all</button>
+      </div>
+      <button id="find-duplicates" class="secondary full-width" type="button">Review duplicate tabs</button>
+      <section id="duplicates" hidden aria-label="Duplicate tabs">
+        <h2>Choose tabs to close</h2>
+        <p>Active or newest copies are unchecked by default.</p>
+        <div id="duplicate-list"></div>
+        <button id="close-duplicates" type="button">Close selected</button>
+      </section>
+      <button id="open-options" class="text-button" type="button">Settings…</button>
+      <p id="status" role="status" aria-live="polite"></p>
+    </main>
+    <script src="common.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>
