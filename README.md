@@ -6,7 +6,7 @@ A Chrome extension for grouping and organizing web tabs by domain.
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
 2. Choose **Load unpacked** and select this `chrome-domain-tab-grouper` folder.
-3. Click the extension icon to group tabs, choose a sort order, collapse or expand groups, or review duplicate URLs.
+3. Click the extension icon to group tabs, choose a sort order, save or restore workspaces, collapse or expand groups, or review duplicate URLs.
 
 Use the popup button, the tab right-click menu, or the keyboard shortcut to group tabs manually. The extension never groups tabs automatically at browser startup. Open **Settings…** in the popup to choose how new tabs are handled. By default, a new tab from a grouped tab joins that group when its effective domain matches. For a different domain, choose whether to keep it nearby, reuse one domain group even if it is elsewhere, create a new nearby group, or leave it ungrouped. You can also group by destination domain regardless of the opener, restrict automatic grouping to grouped sources, or turn it off. These policies affect only new tabs; they do not collect existing ungrouped tabs.
 
@@ -39,5 +39,9 @@ Open **Settings…** from the extension popup. Add a domain such as `example.com
 Duplicate review compares full URLs, including query strings and fragments. Duplicate tabs are preselected for closing while the active copy (or newest copy if none is active) is left unchecked. Review the checklist before closing.
 
 The suggested shortcut is **Alt+Shift+G**. You can change it at `chrome://extensions/shortcuts`.
+
+## Saved workspaces
+
+Use **Saved workspaces** in the popup to save the current regular window by name. A workspace records HTTP and HTTPS tabs, their order, pinned and active state, and group titles, colors, and collapsed state. Browser-internal pages and other unsupported tabs are skipped. Update a saved workspace to replace its snapshot, or delete it from the popup. Restoring opens a new window and leaves the current window open. Workspace snapshots are stored locally in the extension and are not synced between devices. Incognito windows cannot be saved.
 
 Your settings persist across browser restarts, but the extension does not automatically group tabs on startup or reopen closed tabs. Browser-internal and other non-web pages are skipped.

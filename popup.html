@@ -27,6 +27,18 @@
         <button id="expand-groups" class="secondary" type="button">Expand all</button>
       </div>
       <button id="find-duplicates" class="secondary full-width" type="button">Review duplicate tabs</button>
+      <section id="workspaces" aria-label="Saved workspaces">
+        <h2>Saved workspaces</h2>
+        <p class="workspace-help">Save this window and restore it in a new window.</p>
+        <form id="workspace-form">
+          <label for="workspace-name">Workspace name</label>
+          <div class="workspace-save-row">
+            <input id="workspace-name" type="text" maxlength="60" placeholder="e.g. Research" required>
+            <button id="save-workspace" type="submit">Save</button>
+          </div>
+        </form>
+        <div id="workspace-list"></div>
+      </section>
       <section id="duplicates" hidden aria-label="Duplicate tabs">
         <h2>Choose tabs to close</h2>
         <p>Active or newest copies are unchecked by default.</p>

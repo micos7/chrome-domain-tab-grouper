@@ -6,6 +6,8 @@ const SORT_GROUP_ITEM_PREFIX = "sort-tab-group-";
 let metadataQueue = Promise.resolve();
 let newTabSettingsMigration = null;
 const automaticGroupingInProgress = new Set();
+const pendingNewTabIds = new Set();
+const workspaceRestoreWindowIds = new Set();
 const scheduledGroupSorts = new Map();
 
 function scheduleGroupSort(groupId, settings = null, group = null) {
@@ -425,6 +427,99 @@ async function sortAllGroups() {
   }
 }
 
+async function restoreWorkspace(workspace) {
+  const isWebUrl = (value) => {
+    try {
+      const url = new URL(value);
+      return url.protocol === "http:" || url.protocol === "https:";
+    } catch {
+      return false;
+    }
+  };
+  const tabsToRestore = (workspace.tabs ?? []).filter((tab) => isWebUrl(tab.url));
+  if (!tabsToRestore.length) throw new Error("This workspace has no restorable web tabs.");
+
+  let windowId;
+  try {
+    const createdWindow = await chrome.windows.create({
+      url: "about:blank",
+      focused: true
+    });
+    windowId = createdWindow.id;
+    if (windowId === undefined) throw new Error("Chrome did not create a new window.");
+    workspaceRestoreWindowIds.add(windowId);
+
+    const placeholder = createdWindow.tabs?.[0] ?? (await chrome.tabs.query({ windowId }))[0];
+    const createdTabs = [];
+    for (let index = 0; index < tabsToRestore.length; index += 1) {
+      createdTabs.push(await chrome.tabs.create({
+        windowId,
+        url: tabsToRestore[index].url,
+        index: index + 1,
+        active: false
+      }));
+    }
+    if (createdTabs.length !== tabsToRestore.length) {
+      throw new Error("Chrome did not restore all workspace tabs.");
+    }
+    if (placeholder?.id !== undefined) await chrome.tabs.remove(placeholder.id);
+
+    const tabIdByKey = new Map();
+    tabsToRestore.forEach((savedTab, index) => {
+      if (savedTab.groupKey !== null && savedTab.groupKey !== undefined) {
+        const ids = tabIdByKey.get(savedTab.groupKey) ?? [];
+        ids.push(createdTabs[index].id);
+        tabIdByKey.set(savedTab.groupKey, ids);
+      }
+    });
+
+    for (let index = 0; index < tabsToRestore.length; index += 1) {
+      if (tabsToRestore[index].pinned) {
+        await chrome.tabs.update(createdTabs[index].id, { pinned: true });
+      }
+    }
+
+    const groups = [...(workspace.groups ?? [])].sort((a, b) => a.firstIndex - b.firstIndex);
+    const restoredCollapsedGroups = [];
+    const restoredGroupPreferences = {};
+    for (const group of groups) {
+      const tabIds = tabIdByKey.get(group.key) ?? [];
+      if (!tabIds.length) continue;
+      const groupId = await chrome.tabs.group({ tabIds });
+      await chrome.tabGroups.update(groupId, {
+        title: group.title,
+        color: GROUP_COLORS.includes(group.color) ? group.color : "grey"
+      });
+      restoredCollapsedGroups.push({ groupId, collapsed: Boolean(group.collapsed) });
+      restoredGroupPreferences[groupId] = {
+        mode: "manual",
+        title: group.title ?? "",
+        color: GROUP_COLORS.includes(group.color) ? group.color : "grey"
+      };
+    }
+
+    if (Object.keys(restoredGroupPreferences).length) {
+      const saved = await chrome.storage.local.get("groupSortModes");
+      await chrome.storage.local.set({
+        groupSortModes: { ...(saved.groupSortModes ?? {}), ...restoredGroupPreferences }
+      });
+    }
+
+    const activeIndex = tabsToRestore.findIndex((tab) => tab.active);
+    await chrome.tabs.update(createdTabs[activeIndex >= 0 ? activeIndex : 0].id, { active: true });
+    for (const group of restoredCollapsedGroups) {
+      await chrome.tabGroups.update(group.groupId, { collapsed: group.collapsed });
+    }
+
+    return { skipped: (workspace.tabs?.length ?? 0) - tabsToRestore.length };
+  } catch (error) {
+    if (windowId !== undefined) await chrome.windows.remove(windowId).catch(() => {});
+    throw error;
+  } finally {
+    if (windowId !== undefined) workspaceRestoreWindowIds.delete(windowId);
+  }
+}
+
 function createContextMenus() {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
@@ -585,6 +680,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
   if (message?.type === "refresh-existing-groups") {
     refreshExistingGroups().then(() => sendResponse({ ok: true })).catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "restore-workspace") {
+    restoreWorkspace(message.workspace)
+      .then((result) => sendResponse(result))
+      .catch((error) => sendResponse({ error: error.message }));
     return true;
   }
 });
