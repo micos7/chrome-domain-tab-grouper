@@ -8,17 +8,7 @@ A Chrome extension for grouping and organizing web tabs by domain.
 2. Choose **Load unpacked** and select this `chrome-domain-tab-grouper` folder.
 3. Click the extension icon to group tabs, choose a sort order, save or restore workspaces, collapse or expand groups, or review duplicate URLs.
 
-Use the popup button, the tab right-click menu, or the keyboard shortcut to group tabs manually. The extension never groups tabs automatically at browser startup. Open **Settings…** in the popup to choose how new tabs are handled. By default, a new tab from a grouped tab joins that group when its effective domain matches. For a different domain, choose whether to keep it nearby, reuse one domain group even if it is elsewhere, create a new nearby group, or leave it ungrouped. You can also group by destination domain regardless of the opener, restrict automatic grouping to grouped sources, or turn it off. These policies affect only new tabs; they do not collect existing ungrouped tabs.
-
-Tabs that remain ungrouped can be placed below their opener (the default), at the top of the window, or left at Chrome’s default position. When the opener is in a group, “below the opener” means after the entire group. If there is no opener, below-opener placement falls back to the top. Grouped tabs follow their group instead. Settings explain whether a different-domain choice may move the tab away or create separate groups for the same domain.
-
-New-tab grouping modes are:
-
-- **Keep with opener** (default): match the opener’s group when domains match. Choose how to handle a different domain: reuse only an adjacent matching group or create one nearby; reuse a domain group anywhere in the window; always create a fresh nearby group; or leave the tab ungrouped.
-- **Group by destination domain**: join a matching domain group anywhere in the window, or create one if none exists.
-- **Manual only**: leave all new tabs ungrouped.
-
-Automatic grouping can apply only when the source tab is grouped (default), or to tabs opened from any grouped or ungrouped source. “Keep nearby” can create multiple groups with the same domain title in different contexts. The explicit **Group all tabs with this domain** command can consolidate them later. Domain matching uses the configured combine and exclude rules; excluded and non-web pages remain ungrouped.
+Use the popup button, the tab right-click menu, or the keyboard shortcut to group tabs manually. In **Settings…**, one option controls automatic grouping of new tabs. When enabled, every new web tab joins the group for its destination domain, regardless of its opener. If no matching group exists, one is created. Existing tabs and duplicate groups for that domain are combined when a new tab targets it. This does not regroup tabs at browser startup. Domain matching uses combine and exclude rules; excluded and non-web pages remain ungrouped below their opener when one is available.
 
 ## Sort modes
 

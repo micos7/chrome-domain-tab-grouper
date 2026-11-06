@@ -13,58 +13,16 @@ function cleanDomain(value) {
 }
 
 async function readSettings() {
-  return chrome.storage.local.get(["domainRules", "domainColors", "newTabPolicy", "newTabScope", "differentDomainAction", "newTabPlacement"]);
+  return chrome.storage.local.get(["domainRules", "domainColors", "autoGroupNewTabs", "newTabPolicy"]);
 }
 
-const policySelect = document.querySelector("#new-tab-policy");
-const scopeSelect = document.querySelector("#new-tab-scope");
-const differentDomainSelect = document.querySelector("#different-domain-action");
-const placementSelect = document.querySelector("#new-tab-placement");
-const automaticOptions = document.querySelector("#automatic-options");
-const differentDomainOptions = document.querySelector("#different-domain-options");
-const groupingHint = document.querySelector("#grouping-hint");
-const scopeHint = document.querySelector("#scope-hint");
-const differentDomainHint = document.querySelector("#different-domain-hint");
-
-function updateNewTabHints() {
-  const policy = policySelect.value;
-  const scope = scopeSelect.value;
-  automaticOptions.hidden = policy === "manual";
-  differentDomainOptions.hidden = policy !== "opener-domain";
-  scopeSelect.disabled = policy === "manual";
-
-  if (policy === "manual") {
-    groupingHint.textContent = "New tabs stay out of groups. The placement choice below still controls where they open.";
-  } else if (policy === "domain") {
-    groupingHint.textContent = "Join an existing group for the destination domain, or create one. A matching group elsewhere in the window can move the new tab away from its opener.";
-  } else {
-    groupingHint.textContent = "When the new tab’s effective domain matches the grouped opener, it joins that group. Different domains follow the choice below. Domain combine and exclude rules are respected.";
-  }
-
-  if (scope === "grouped-opener") {
-    scopeHint.textContent = "Automatic grouping runs only when the source tab is already in a group. Tabs opened from ungrouped sources remain ungrouped. Chrome must identify the source tab for this rule to apply.";
-  } else if (policy === "opener-domain") {
-    scopeHint.textContent = "This also applies to ungrouped source tabs. With no opener group to join, the new tab is grouped by its destination domain. Chrome must identify the source tab for this rule to apply.";
-  } else {
-    scopeHint.textContent = "This also groups new tabs opened from ungrouped source tabs. Chrome must identify the source tab for this rule to apply.";
-  }
-
-  const actionHints = {
-    "nearby-domain-group": "Reuse a matching domain group only when it is directly beside the opener’s group; otherwise create one beside it. The same domain can have separate nearby groups for different contexts.",
-    "domain-group": "Join a matching domain group anywhere in the window, or create one if none exists. This keeps one group per domain but can move the new tab away from its opener.",
-    "separate-group": "Always create a fresh group beside the opener for a different domain, even if another matching group is nearby.",
-    ungrouped: "Keep the different-domain tab out of groups and use the placement choice below."
-  };
-  differentDomainHint.textContent = actionHints[differentDomainSelect.value] ?? "";
-}
+const autoGroupNewTabs = document.querySelector("#auto-group-new-tabs");
 
 async function loadNewTabSettings() {
   const settings = await readSettings();
-  policySelect.value = NEW_TAB_POLICIES.includes(settings.newTabPolicy) ? settings.newTabPolicy : "opener-domain";
-  scopeSelect.value = NEW_TAB_SCOPES.includes(settings.newTabScope) ? settings.newTabScope : "grouped-opener";
-  differentDomainSelect.value = DIFFERENT_DOMAIN_ACTIONS.includes(settings.differentDomainAction) ? settings.differentDomainAction : "nearby-domain-group";
-  placementSelect.value = NEW_TAB_PLACEMENTS.includes(settings.newTabPlacement) ? settings.newTabPlacement : "below-opener";
-  updateNewTabHints();
+  autoGroupNewTabs.checked = typeof settings.autoGroupNewTabs === "boolean"
+    ? settings.autoGroupNewTabs
+    : settings.newTabPolicy !== "manual";
 }
 
 async function refreshGroups() {
@@ -157,27 +115,11 @@ document.querySelector("#color-form").addEventListener("submit", async (event) =
   await render();
 });
 
-policySelect.addEventListener("change", async () => {
-  await chrome.storage.local.set({ newTabPolicy: policySelect.value });
-  statusMessage.textContent = "New-tab grouping preference saved.";
-  updateNewTabHints();
-});
-
-scopeSelect.addEventListener("change", async () => {
-  await chrome.storage.local.set({ newTabScope: scopeSelect.value });
-  statusMessage.textContent = "Automatic grouping scope saved.";
-  updateNewTabHints();
-});
-
-differentDomainSelect.addEventListener("change", async () => {
-  await chrome.storage.local.set({ differentDomainAction: differentDomainSelect.value });
-  statusMessage.textContent = "Different-domain tab preference saved.";
-  updateNewTabHints();
-});
-
-placementSelect.addEventListener("change", async () => {
-  await chrome.storage.local.set({ newTabPlacement: placementSelect.value });
-  statusMessage.textContent = "New-tab placement preference saved.";
+autoGroupNewTabs.addEventListener("change", async () => {
+  await chrome.storage.local.set({ autoGroupNewTabs: autoGroupNewTabs.checked });
+  statusMessage.textContent = autoGroupNewTabs.checked
+    ? "New tabs will be grouped by destination domain."
+    : "Automatic grouping is off for new tabs.";
 });
 
 loadNewTabSettings();

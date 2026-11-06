@@ -17,10 +17,6 @@ const SORT_MODE_ALIASES = {
   url: "url-asc",
   recent: "recent-first"
 };
-const NEW_TAB_POLICIES = ["manual", "opener-domain", "domain"];
-const DIFFERENT_DOMAIN_ACTIONS = ["nearby-domain-group", "domain-group", "separate-group", "ungrouped"];
-const NEW_TAB_SCOPES = ["grouped-opener", "any-opener"];
-const NEW_TAB_PLACEMENTS = ["below-opener", "top", "chrome-default"];
 const GROUP_COLORS = ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
 
 function domainFor(tab) {

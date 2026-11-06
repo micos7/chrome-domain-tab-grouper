@@ -27,19 +27,56 @@ function enqueueMetadata(task) {
   return metadataQueue;
 }
 
-async function migrateNewTabSettings() {
-  const saved = await chrome.storage.local.get(["newTabSettingsSchemaVersion", "newTabPolicy", "newTabScope", "differentDomainAction"]);
-  if (saved.newTabSettingsSchemaVersion >= 1) return;
+async function persistPendingNewTab(tabId) {
+  pendingNewTabIds.add(tabId);
+  if (!chrome.storage.session) return;
+  try {
+    const saved = await chrome.storage.session.get("pendingNewTabIds");
+    const ids = new Set(saved.pendingNewTabIds ?? []);
+    ids.add(tabId);
+    await chrome.storage.session.set({ pendingNewTabIds: [...ids] });
+  } catch (error) {
+    console.warn("Could not persist pending tab state", error);
+  }
+}
 
-  const policy = NEW_TAB_POLICIES.includes(saved.newTabPolicy) ? saved.newTabPolicy : "opener-domain";
-  const action = DIFFERENT_DOMAIN_ACTIONS.includes(saved.differentDomainAction)
-    ? saved.differentDomainAction
-    : "nearby-domain-group";
+async function isPendingNewTab(tabId) {
+  if (pendingNewTabIds.has(tabId)) return true;
+  if (!chrome.storage.session) return false;
+  try {
+    const saved = await chrome.storage.session.get("pendingNewTabIds");
+    const pending = (saved.pendingNewTabIds ?? []).includes(tabId);
+    if (pending) pendingNewTabIds.add(tabId);
+    return pending;
+  } catch (error) {
+    console.warn("Could not read pending tab state", error);
+    return false;
+  }
+}
+
+async function clearPendingNewTab(tabId) {
+  pendingNewTabIds.delete(tabId);
+  if (!chrome.storage.session) return;
+  try {
+    const saved = await chrome.storage.session.get("pendingNewTabIds");
+    await chrome.storage.session.set({
+      pendingNewTabIds: (saved.pendingNewTabIds ?? []).filter((id) => id !== tabId)
+    });
+  } catch (error) {
+    console.warn("Could not clear stored pending tab state", error);
+  }
+}
+
+async function migrateNewTabSettings() {
+  const saved = await chrome.storage.local.get(["newTabSettingsSchemaVersion", "autoGroupNewTabs", "newTabPolicy"]);
+  if (saved.newTabSettingsSchemaVersion >= 2) return;
+
+  const autoGroupNewTabs = typeof saved.autoGroupNewTabs === "boolean"
+    ? saved.autoGroupNewTabs
+    : saved.newTabPolicy !== "manual";
   await chrome.storage.local.set({
-    newTabSettingsSchemaVersion: 1,
-    newTabPolicy: policy === "manual" ? "opener-domain" : policy,
-    newTabScope: NEW_TAB_SCOPES.includes(saved.newTabScope) ? saved.newTabScope : "grouped-opener",
-    differentDomainAction: action
+    newTabSettingsSchemaVersion: 2,
+    autoGroupNewTabs
   });
 }
 
@@ -135,7 +172,7 @@ async function reconcileRestoredTabs() {
 
 async function loadSettings() {
   await ensureNewTabSettings();
-  const saved = await chrome.storage.local.get(["sortMode", "groupSortModes", "groupSortModesByTitle", "domainRules", "domainColors", "managedDomains", "newTabPolicy", "newTabScope", "differentDomainAction", "newTabPlacement"]);
+  const saved = await chrome.storage.local.get(["sortMode", "groupSortModes", "groupSortModesByTitle", "domainRules", "domainColors", "managedDomains", "autoGroupNewTabs"]);
   return {
     sortMode: normalizeSortMode(saved.sortMode),
     groupSortModes: saved.groupSortModes ?? {},
@@ -143,10 +180,7 @@ async function loadSettings() {
     domainRules: saved.domainRules ?? [],
     domainColors: saved.domainColors ?? {},
     managedDomains: saved.managedDomains ?? [],
-    newTabPolicy: NEW_TAB_POLICIES.includes(saved.newTabPolicy) ? saved.newTabPolicy : "opener-domain",
-    newTabScope: NEW_TAB_SCOPES.includes(saved.newTabScope) ? saved.newTabScope : "grouped-opener",
-    differentDomainAction: DIFFERENT_DOMAIN_ACTIONS.includes(saved.differentDomainAction) ? saved.differentDomainAction : "nearby-domain-group",
-    newTabPlacement: NEW_TAB_PLACEMENTS.includes(saved.newTabPlacement) ? saved.newTabPlacement : "below-opener"
+    autoGroupNewTabs: saved.autoGroupNewTabs !== false
   };
 }
 
@@ -169,11 +203,10 @@ async function sortGroup(groupId, settings = null, group = null) {
   await sortTabsWithinGroup(groupId, sortModeForGroup(group, settings), metadata.tabOpenOrder ?? {}, metadata.tabRecentOrder ?? {});
 }
 
-async function placeUngroupedTab(tab, settings = null) {
-  settings ??= await loadSettings();
-  if (settings.newTabPlacement === "chrome-default" || tab.id === undefined || tab.windowId === undefined) return;
+async function placeUngroupedTab(tab) {
+  if (tab.id === undefined || tab.windowId === undefined) return;
   let targetIndex = 0;
-  if (settings.newTabPlacement === "below-opener" && tab.openerTabId !== undefined) {
+  if (tab.openerTabId !== undefined) {
     const opener = await chrome.tabs.get(tab.openerTabId).catch(() => null);
     if (opener?.windowId === tab.windowId) {
       if (opener.groupId >= 0) {
@@ -187,95 +220,27 @@ async function placeUngroupedTab(tab, settings = null) {
   await chrome.tabs.move(tab.id, { windowId: tab.windowId, index: targetIndex });
 }
 
-async function addTabToGroup(tab, groupId, title = null, settings = null) {
-  settings ??= await loadSettings();
-  const resultingGroupId = await chrome.tabs.group({ tabIds: [tab.id], groupId });
-  if (title) {
-    const color = settings.domainColors[title];
-    await chrome.tabGroups.update(resultingGroupId, {
-      title,
-      color: GROUP_COLORS.includes(color) ? color : "grey"
-    });
-    const managed = new Set(settings.managedDomains);
-    managed.add(title);
-    await chrome.storage.local.set({ managedDomains: [...managed] });
-  }
-  await sortGroup(resultingGroupId, settings);
-}
-
-async function findAdjacentDomainGroup(windowId, sourceGroupId, key, newTabId) {
-  const windowTabs = await chrome.tabs.query({ windowId });
-  const newTab = windowTabs.find((tab) => tab.id === newTabId);
-  const stableIndex = (tab) => tab.index - (newTab && tab.index > newTab.index ? 1 : 0);
-  const sourceTabs = windowTabs.filter((tab) => tab.groupId === sourceGroupId && tab.id !== newTabId);
-  if (!sourceTabs.length) return null;
-  const sourceStart = Math.min(...sourceTabs.map(stableIndex));
-  const sourceEnd = Math.max(...sourceTabs.map(stableIndex));
-  const groups = await chrome.tabGroups.query({ windowId });
-  const candidates = groups
-    .filter((group) => group.id !== sourceGroupId && group.title === key)
-    .map((group) => ({ group, tabs: windowTabs.filter((tab) => tab.groupId === group.id && tab.id !== newTabId) }));
-  const after = candidates.find(({ tabs }) => tabs.length && Math.min(...tabs.map(stableIndex)) === sourceEnd + 1);
-  if (after) return after.group;
-  const before = candidates.find(({ tabs }) => tabs.length && Math.max(...tabs.map(stableIndex)) === sourceStart - 1);
-  return before?.group ?? null;
-}
-
-async function moveTabAfterGroup(tabId, groupId, windowId) {
-  const groupTabs = await chrome.tabs.query({ groupId });
-  if (!groupTabs.length) return;
-  const index = Math.max(...groupTabs.map((tab) => tab.index)) + 1;
-  await chrome.tabs.move(tabId, { windowId, index });
-}
-
-async function groupNewTabByDomain(tab, key, settings, { sourceGroupId = null, nearbyOnly = false, separateGroup = false } = {}) {
-  let targetGroup = null;
-  if (!separateGroup) {
-    if (nearbyOnly && sourceGroupId !== null) {
-      targetGroup = await findAdjacentDomainGroup(tab.windowId, sourceGroupId, key, tab.id);
-    } else {
-      const groups = await chrome.tabGroups.query({ windowId: tab.windowId });
-      targetGroup = groups.find((group) => group.title === key) ?? null;
-    }
-  }
-  if (targetGroup) {
-    await addTabToGroup(tab, targetGroup.id, key, settings);
-    return;
-  }
-
-  if (sourceGroupId !== null) await moveTabAfterGroup(tab.id, sourceGroupId, tab.windowId);
-  const groupId = await chrome.tabs.group({ tabIds: [tab.id], createProperties: { windowId: tab.windowId } });
-  await chrome.tabGroups.update(groupId, {
-    title: key,
-    color: GROUP_COLORS.includes(settings.domainColors[key]) ? settings.domainColors[key] : "grey"
-  });
-  const managed = new Set(settings.managedDomains);
-  managed.add(key);
-  await chrome.storage.local.set({ managedDomains: [...managed] });
-  await sortGroup(groupId, settings);
-}
-
 async function processNewTab(tabId, createdFromTabId = undefined) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (!tab || tab.id === undefined || tab.windowId === undefined || tab.groupId >= 0) return;
+  if (!tab || tab.id === undefined || tab.windowId === undefined || !(await isPendingNewTab(tabId))) return;
+  if (workspaceRestoreWindowIds.has(tab.windowId)) {
+    await clearPendingNewTab(tabId);
+    return;
+  }
   if (automaticGroupingInProgress.has(tabId)) return;
   automaticGroupingInProgress.add(tabId);
+  let keepPendingForNewTabPage = false;
   try {
     const settings = await loadSettings();
-    const url = tab.url || tab.pendingUrl;
     if (tab.status !== "complete") return;
-
-    const openerTabId = tab.openerTabId ?? createdFromTabId;
-    const opener = openerTabId === undefined
-      ? null
-      : await chrome.tabs.get(openerTabId).catch(() => null);
-    const sameWindowOpener = opener?.windowId === tab.windowId ? opener : null;
-    const automaticEnabled = settings.newTabPolicy !== "manual";
-    const openerInScope = sameWindowOpener
-      && (settings.newTabScope === "any-opener" || sameWindowOpener.groupId >= 0);
-
-    if (!automaticEnabled || !openerInScope) {
-      await placeUngroupedTab(tab, settings);
+    const url = tab.url || tab.pendingUrl;
+    if (url === "chrome://newtab/" || url === "chrome://newtab" || url === "about:blank") {
+      keepPendingForNewTabPage = true;
+      return;
+    }
+    if (!settings.autoGroupNewTabs) {
+      if (tab.groupId >= 0) await chrome.tabs.ungroup([tabId]);
+      await placeUngroupedTab({ ...tab, openerTabId: tab.openerTabId ?? createdFromTabId });
       return;
     }
 
@@ -283,34 +248,17 @@ async function processNewTab(tabId, createdFromTabId = undefined) {
     const host = domainFor(target);
     const key = host ? groupDomainFor(host, settings.domainRules) : null;
     if (!key) {
-      await placeUngroupedTab(tab, settings);
+      if (tab.groupId >= 0) await chrome.tabs.ungroup([tabId]);
+      await placeUngroupedTab({ ...tab, openerTabId: tab.openerTabId ?? createdFromTabId });
       return;
     }
-
-    if (settings.newTabPolicy === "domain" || sameWindowOpener.groupId < 0) {
-      await groupNewTabByDomain(tab, key, settings);
-      return;
-    }
-
-    const openerHost = domainFor(sameWindowOpener);
-    const openerKey = openerHost ? groupDomainFor(openerHost, settings.domainRules) : null;
-    if (openerKey && key === openerKey) {
-      await addTabToGroup(tab, sameWindowOpener.groupId, null, settings);
-      return;
-    }
-
-    if (settings.differentDomainAction === "nearby-domain-group") {
-      await groupNewTabByDomain(tab, key, settings, { sourceGroupId: sameWindowOpener.groupId, nearbyOnly: true });
-    } else if (settings.differentDomainAction === "domain-group") {
-      await groupNewTabByDomain(tab, key, settings);
-    } else if (settings.differentDomainAction === "separate-group") {
-      await groupNewTabByDomain(tab, key, settings, { sourceGroupId: sameWindowOpener.groupId, separateGroup: true });
-    } else if (settings.differentDomainAction === "ungrouped") {
-      await placeUngroupedTab(tab, settings);
-    }
+    await groupTabsForDomain(tab.windowId, key, settings, { waitForMetadata: false });
   } catch (error) {
     console.warn("Could not apply new-tab grouping policy", error);
   } finally {
+    if (tab.status === "complete" && !keepPendingForNewTabPage) {
+      await clearPendingNewTab(tabId).catch((error) => console.warn("Could not clear pending tab state", error));
+    }
     automaticGroupingInProgress.delete(tabId);
   }
 }
@@ -341,8 +289,8 @@ async function recordTabActivated(tabId) {
   await chrome.storage.local.set({ tabOpenOrder: order, tabRecentOrder: recent, nextTabOrder: next });
 }
 
-async function groupTabsForDomain(windowId, key, settings = null) {
-  await metadataQueue;
+async function groupTabsForDomain(windowId, key, settings = null, { waitForMetadata = true } = {}) {
+  if (waitForMetadata) await metadataQueue;
   settings ??= await loadSettings();
   const tabs = await chrome.tabs.query({ windowId });
   const matchingTabs = tabs.filter((tab) => {
@@ -555,17 +503,17 @@ chrome.runtime.onStartup.addListener(() => {
 
 chrome.tabs.onCreated.addListener((tab) => {
   if (tab.id === undefined) return;
+  if (tab.windowId !== undefined && workspaceRestoreWindowIds.has(tab.windowId)) {
+    enqueueMetadata(() => recordTabOpened(tab.id, tab.url ?? tab.pendingUrl ?? null));
+    return;
+  }
+  pendingNewTabIds.add(tab.id);
   enqueueMetadata(async () => {
+    await persistPendingNewTab(tab.id);
     await recordTabOpened(tab.id, tab.url ?? tab.pendingUrl ?? null);
 
     const currentTab = await chrome.tabs.get(tab.id).catch(() => null);
     if (!currentTab || currentTab.windowId === undefined) return;
-
-    if (currentTab.groupId >= 0) {
-      const settings = await loadSettings();
-      scheduleGroupSort(currentTab.groupId, settings);
-      return;
-    }
     await processNewTab(currentTab.id, tab.openerTabId);
   });
 });
@@ -585,8 +533,13 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId, removeInfo) => {
-  if (removeInfo.isWindowClosing) return;
+  pendingNewTabIds.delete(tabId);
+  if (removeInfo.isWindowClosing) {
+    enqueueMetadata(() => clearPendingNewTab(tabId));
+    return;
+  }
   enqueueMetadata(async () => {
+    await clearPendingNewTab(tabId);
     const saved = await chrome.storage.local.get(["tabOpenOrder", "tabRecentOrder", "tabOpenUrl"]);
     const order = saved.tabOpenOrder ?? {};
     const recent = saved.tabRecentOrder ?? {};

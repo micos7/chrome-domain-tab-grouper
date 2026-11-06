@@ -10,44 +10,13 @@
     <main>
       <h1>Domain Tab Grouper settings</h1>
       <section>
-        <h2>New-tab grouping and placement</h2>
-        <p>These rules affect only newly opened tabs. They never pull existing ungrouped tabs into a group.</p>
-        <label>Grouping behavior
-          <select id="new-tab-policy">
-            <option value="opener-domain">Keep with opener (recommended)</option>
-            <option value="domain">Group by destination domain</option>
-            <option value="manual">Manual only</option>
-          </select>
+        <h2>New tabs</h2>
+        <p>New web tabs join one group for their destination domain, even when opened from a different group. If no group exists, one is created. Existing tabs and duplicate groups for that domain are combined when a new tab targets it.</p>
+        <label class="checkbox-label">
+          <input id="auto-group-new-tabs" type="checkbox">
+          Automatically group new tabs by domain
         </label>
-        <p id="grouping-hint" class="help" aria-live="polite"></p>
-        <div id="automatic-options">
-          <label>Apply automatic grouping to
-            <select id="new-tab-scope">
-              <option value="grouped-opener">Tabs opened from a grouped tab (recommended)</option>
-              <option value="any-opener">Tabs opened from any tab</option>
-            </select>
-          </label>
-          <p id="scope-hint" class="help" aria-live="polite"></p>
-        </div>
-        <div id="different-domain-options">
-          <label>When a grouped tab opens a different domain
-            <select id="different-domain-action">
-              <option value="nearby-domain-group">Keep it nearby</option>
-              <option value="domain-group">Reuse one group per domain</option>
-              <option value="separate-group">Always create a new nearby group</option>
-              <option value="ungrouped">Leave it ungrouped</option>
-            </select>
-          </label>
-          <p id="different-domain-hint" class="help" aria-live="polite"></p>
-        </div>
-        <label>Place tabs that remain ungrouped
-          <select id="new-tab-placement">
-            <option value="below-opener">Below the opener (default)</option>
-            <option value="top">At the top of the window</option>
-            <option value="chrome-default">Keep Chrome’s position</option>
-          </select>
-        </label>
-        <p class="help">This placement is used only when a tab stays ungrouped, such as in Manual mode or for an excluded/non-web page. Grouped tabs follow their group.</p>
+        <p class="help">This affects new tabs only. Excluded and non-web tabs stay ungrouped. Existing duplicate groups for a domain are combined only when a new tab targets that domain.</p>
       </section>
       <section>
         <h2>Domain rules</h2>
