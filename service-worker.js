@@ -9,6 +9,14 @@ const automaticGroupingInProgress = new Set();
 const pendingNewTabIds = new Set();
 const workspaceRestoreWindowIds = new Set();
 const scheduledGroupSorts = new Map();
+const startupRestoredTabIds = new Set();
+let startupRestoreInProgress = false;
+
+function releaseStartupTab(tabId) {
+  // Chrome can finish restoring a tab before its title settles. Keep it out of
+  // automatic sorting briefly after load so startup updates do not move it.
+  setTimeout(() => startupRestoredTabIds.delete(tabId), 2000);
+}
 
 function scheduleGroupSort(groupId, settings = null, group = null) {
   const existing = scheduledGroupSorts.get(groupId);
@@ -498,11 +506,29 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  enqueueMetadata(reconcileRestoredTabs);
+  startupRestoreInProgress = true;
+  enqueueMetadata(async () => {
+    try {
+      const tabs = await chrome.tabs.query({});
+      for (const tab of tabs) {
+        if (tab.id !== undefined) {
+          startupRestoredTabIds.add(tab.id);
+          if (tab.status === "complete") releaseStartupTab(tab.id);
+        }
+      }
+      await reconcileRestoredTabs();
+    } finally {
+      startupRestoreInProgress = false;
+    }
+  });
 });
 
 chrome.tabs.onCreated.addListener((tab) => {
   if (tab.id === undefined) return;
+  if (startupRestoreInProgress) {
+    startupRestoredTabIds.add(tab.id);
+    return;
+  }
   if (tab.windowId !== undefined && workspaceRestoreWindowIds.has(tab.windowId)) {
     enqueueMetadata(() => recordTabOpened(tab.id, tab.url ?? tab.pendingUrl ?? null));
     return;
@@ -521,6 +547,7 @@ chrome.tabs.onCreated.addListener((tab) => {
 chrome.tabs.onActivated.addListener(({ tabId }) => {
   enqueueMetadata(async () => {
     await recordTabActivated(tabId);
+    if (startupRestoredTabIds.has(tabId)) return;
     const settings = await loadSettings();
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     if (tab?.groupId >= 0) {
@@ -560,7 +587,9 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
       await chrome.storage.local.set({ tabOpenUrl: openUrl });
     });
   }
-  if ((changeInfo.title || changeInfo.url) && tab.groupId >= 0) {
+  const restoringTab = startupRestoreInProgress || startupRestoredTabIds.has(tabId);
+  if (restoringTab && changeInfo.status === "complete") releaseStartupTab(tabId);
+  if (!restoringTab && (changeInfo.title || changeInfo.url) && tab.groupId >= 0) {
     loadSettings().then(async (settings) => {
       const group = await chrome.tabGroups.get(tab.groupId).catch(() => null);
       if (!group) return;
