@@ -86,18 +86,20 @@ async function sortTabsWithinGroup(groupId, sortMode, order = {}, recent = {}) {
   const tabs = await chrome.tabs.query({ groupId });
   if (tabs.length < 2) return;
 
-  tabs.sort((a, b) => compareTabs(a, b, sortMode, order, recent));
-  const firstIndex = Math.min(...tabs.map((tab) => tab.index));
-  const activeTab = tabs.find((tab) => tab.active);
-  // Insert inactive tabs first, then the active tab at its final position. This
-  // avoids moving the selected tab while later tabs are still being rearranged.
-  for (let index = tabs.length - 1; index >= 0; index -= 1) {
-    const tab = tabs[index];
-    if (tab.id === activeTab?.id) continue;
-    await chrome.tabs.move(tab.id, { windowId: tab.windowId, index: firstIndex });
-  }
-  if (activeTab) {
-    const activeIndex = tabs.findIndex((tab) => tab.id === activeTab.id);
-    await chrome.tabs.move(activeTab.id, { windowId: activeTab.windowId, index: firstIndex + activeIndex });
+  const current = [...tabs].sort((a, b) => a.index - b.index);
+  const sorted = [...tabs].sort((a, b) => compareTabs(a, b, sortMode, order, recent));
+  const firstIndex = current[0].index;
+  // Only move tabs that are out of place. Moving every tab on every sort (even
+  // when the order is already correct) churns the tab strip and can leave
+  // Chrome's vertical tab list showing rows out of sync with the real tabs.
+  for (let position = 0; position < sorted.length; position += 1) {
+    const wanted = sorted[position];
+    const currentPosition = current.findIndex((tab) => tab.id === wanted.id);
+    if (currentPosition === position) continue;
+    // Everything before `position` is already final, so the wanted tab is
+    // always further down; moving it up does not shift its own target index.
+    await chrome.tabs.move(wanted.id, { windowId: wanted.windowId, index: firstIndex + position });
+    current.splice(currentPosition, 1);
+    current.splice(position, 0, wanted);
   }
 }
