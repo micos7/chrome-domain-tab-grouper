@@ -311,7 +311,17 @@ async function processNewTab(tabId, createdFromTabId = undefined) {
       await placeUngroupedTab({ ...tab, openerTabId: tab.openerTabId ?? createdFromTabId });
       return;
     }
-    await groupTabsForDomain(tab.windowId, key, settings, { waitForMetadata: false });
+    if (tab.groupId >= 0) {
+      // Restored tabs (and links opened from a grouped tab) arrive already in
+      // the right group. Regrouping the whole window would re-sort it under the
+      // user, so just request a sort, which waits if they are in the group.
+      const currentGroup = await chrome.tabGroups.get(tab.groupId).catch(() => null);
+      if (currentGroup?.title === key) {
+        await requestAutomaticGroupSort(tab.groupId, tab.windowId, settings, currentGroup);
+        return;
+      }
+    }
+    await groupTabsForDomain(tab.windowId, key, settings, { waitForMetadata: false, automatic: true });
   } catch (error) {
     console.warn("Could not apply new-tab grouping policy", error);
   } finally {
@@ -348,7 +358,7 @@ async function recordTabActivated(tabId) {
   await chrome.storage.local.set({ tabOpenOrder: order, tabRecentOrder: recent, nextTabRecentOrder: next });
 }
 
-async function groupTabsForDomain(windowId, key, settings = null, { waitForMetadata = true } = {}) {
+async function groupTabsForDomain(windowId, key, settings = null, { waitForMetadata = true, automatic = false } = {}) {
   if (waitForMetadata) await metadataQueue;
   settings ??= await loadSettings();
   const tabs = await chrome.tabs.query({ windowId });
@@ -369,7 +379,8 @@ async function groupTabsForDomain(windowId, key, settings = null, { waitForMetad
   const color = settings.domainColors[key];
   await chrome.tabGroups.update(groupId, { title: key, color: GROUP_COLORS.includes(color) ? color : "grey" });
 
-  await sortGroup(groupId, settings);
+  if (automatic) await requestAutomaticGroupSort(groupId, windowId, settings, null);
+  else await sortGroup(groupId, settings);
 
   const savedManaged = await chrome.storage.local.get("managedDomains");
   const managedDomains = new Set(savedManaged.managedDomains ?? settings.managedDomains);
