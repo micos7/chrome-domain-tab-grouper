@@ -30,6 +30,52 @@ function scheduleGroupSort(groupId, settings = null, group = null) {
   scheduledGroupSorts.set(groupId, sort);
 }
 
+// Automatic sorts are deferred while the window's active tab is inside the
+// group, so clicking a tab never moves it (or its neighbours) out from under
+// the pointer. The group is sorted once the user switches to a tab outside it.
+const deferredGroupSorts = new Set();
+const activeGroupByWindow = new Map();
+let activeGroupStateLoaded = null;
+
+function loadActiveGroupState() {
+  activeGroupStateLoaded ??= (async () => {
+    if (!chrome.storage.session) return;
+    try {
+      const saved = await chrome.storage.session.get(["deferredGroupSorts", "activeGroupByWindow"]);
+      for (const id of saved.deferredGroupSorts ?? []) deferredGroupSorts.add(id);
+      for (const [windowId, groupId] of Object.entries(saved.activeGroupByWindow ?? {})) {
+        if (!activeGroupByWindow.has(Number(windowId))) activeGroupByWindow.set(Number(windowId), groupId);
+      }
+    } catch (error) {
+      console.warn("Could not read active group state", error);
+    }
+  })();
+  return activeGroupStateLoaded;
+}
+
+async function saveActiveGroupState() {
+  if (!chrome.storage.session) return;
+  try {
+    await chrome.storage.session.set({
+      deferredGroupSorts: [...deferredGroupSorts],
+      activeGroupByWindow: Object.fromEntries(activeGroupByWindow)
+    });
+  } catch (error) {
+    console.warn("Could not save active group state", error);
+  }
+}
+
+async function requestAutomaticGroupSort(groupId, windowId, settings, group) {
+  await loadActiveGroupState();
+  const [activeTab] = await chrome.tabs.query({ active: true, windowId });
+  if (activeTab?.groupId === groupId) {
+    deferredGroupSorts.add(groupId);
+    await saveActiveGroupState();
+    return;
+  }
+  scheduleGroupSort(groupId, settings, group);
+}
+
 function enqueueMetadata(task) {
   metadataQueue = metadataQueue.then(task).catch((error) => console.warn("Tab metadata update failed", error));
   return metadataQueue;
@@ -94,7 +140,7 @@ function ensureNewTabSettings() {
 }
 
 async function ensureMetadata() {
-  const saved = await chrome.storage.local.get(["tabOpenOrder", "tabRecentOrder", "tabOpenUrl", "nextTabOrder", "nextTabOpenOrder"]);
+  const saved = await chrome.storage.local.get(["tabOpenOrder", "tabRecentOrder", "tabOpenUrl", "nextTabOrder", "nextTabOpenOrder", "nextTabRecentOrder"]);
   let order = saved.tabOpenOrder;
   let recent = saved.tabRecentOrder;
   const openUrl = saved.tabOpenUrl ?? {};
@@ -128,8 +174,10 @@ async function ensureMetadata() {
     Number(saved.nextTabOpenOrder) || 0,
     highestSavedOrder
   );
-  const initialized = { tabOpenOrder: order, tabRecentOrder: recent, nextTabOrder };
-  if (!saved.tabRecentOrder || saved.nextTabOrder !== nextTabOrder) changed = true;
+  const highestRecentOrder = Math.max(0, ...Object.values(recent).map((value) => Number(value) || 0));
+  const nextTabRecentOrder = Math.max(Number(saved.nextTabRecentOrder) || 0, highestRecentOrder);
+  const initialized = { tabOpenOrder: order, tabRecentOrder: recent, nextTabOrder, nextTabRecentOrder };
+  if (!saved.tabRecentOrder || saved.nextTabOrder !== nextTabOrder || saved.nextTabRecentOrder !== nextTabRecentOrder) changed = true;
   if (changed || !saved.tabOpenUrl) {
     await chrome.storage.local.set({ ...initialized, tabOpenUrl: openUrl });
   }
@@ -138,7 +186,7 @@ async function ensureMetadata() {
 
 async function reconcileRestoredTabs() {
   const tabs = await chrome.tabs.query({});
-  const saved = await chrome.storage.local.get(["tabOpenOrder", "tabRecentOrder", "tabOpenUrl", "nextTabOrder", "nextTabOpenOrder"]);
+  const saved = await chrome.storage.local.get(["tabOpenOrder", "tabRecentOrder", "tabOpenUrl", "nextTabOrder", "nextTabOpenOrder", "nextTabRecentOrder"]);
   const previousOrder = saved.tabOpenOrder ?? {};
   const previousRecent = saved.tabRecentOrder ?? {};
   const previousUrl = saved.tabOpenUrl ?? {};
@@ -156,6 +204,7 @@ async function reconcileRestoredTabs() {
   const recent = {};
   const openUrl = {};
   let next = Math.max(Number(saved.nextTabOrder) || 0, Number(saved.nextTabOpenOrder) || 0);
+  let nextRecent = Math.max(Number(saved.nextTabRecentOrder) || 0, ...Object.values(previousRecent).map((value) => Number(value) || 0));
   const currentTabs = tabs
     .filter((tab) => tab.id !== undefined)
     .sort((a, b) => (a.windowId - b.windowId) || (a.index - b.index));
@@ -168,13 +217,15 @@ async function reconcileRestoredTabs() {
     recent[tab.id] = restored?.recent || sequence;
     if (tab.url) openUrl[tab.id] = tab.url;
     next = Math.max(next, sequence);
+    nextRecent = Math.max(nextRecent, recent[tab.id]);
   }
 
   await chrome.storage.local.set({
     tabOpenOrder: order,
     tabRecentOrder: recent,
     tabOpenUrl: openUrl,
-    nextTabOrder: next
+    nextTabOrder: next,
+    nextTabRecentOrder: nextRecent
   });
 }
 
@@ -289,12 +340,12 @@ async function recordTabOpened(tabId, url = null) {
 
 async function recordTabActivated(tabId) {
   await ensureMetadata();
-  const saved = await chrome.storage.local.get(["tabOpenOrder", "tabRecentOrder", "nextTabOrder"]);
+  const saved = await chrome.storage.local.get(["tabOpenOrder", "tabRecentOrder", "nextTabRecentOrder"]);
   const order = saved.tabOpenOrder ?? {};
   const recent = saved.tabRecentOrder ?? {};
-  const next = (saved.nextTabOrder ?? 0) + 1;
+  const next = (Number(saved.nextTabRecentOrder) || 0) + 1;
   recent[tabId] = next;
-  await chrome.storage.local.set({ tabOpenOrder: order, tabRecentOrder: recent, nextTabOrder: next });
+  await chrome.storage.local.set({ tabOpenOrder: order, tabRecentOrder: recent, nextTabRecentOrder: next });
 }
 
 async function groupTabsForDomain(windowId, key, settings = null, { waitForMetadata = true } = {}) {
@@ -544,19 +595,36 @@ chrome.tabs.onCreated.addListener((tab) => {
   });
 });
 
-chrome.tabs.onActivated.addListener(({ tabId }) => {
+chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
   enqueueMetadata(async () => {
     await recordTabActivated(tabId);
-    if (startupRestoredTabIds.has(tabId)) return;
-    const settings = await loadSettings();
+    await loadActiveGroupState();
     const tab = await chrome.tabs.get(tabId).catch(() => null);
-    if (tab?.groupId >= 0) {
-      const group = await chrome.tabGroups.get(tab.groupId).catch(() => null);
-      if (group && sortModeForGroup(group, settings).startsWith("recent-")) {
-        scheduleGroupSort(tab.groupId, settings, group);
+    const currentGroupId = tab?.groupId ?? -1;
+    const previousGroupId = activeGroupByWindow.get(windowId) ?? -1;
+    activeGroupByWindow.set(windowId, currentGroupId);
+
+    // Activating a tab makes its group stale in recent-* modes, but sorting now
+    // would yank the clicked tab to the top. Defer until the user leaves.
+    if (currentGroupId >= 0) {
+      const group = await chrome.tabGroups.get(currentGroupId).catch(() => null);
+      const settings = await loadSettings();
+      if (group && sortModeForGroup(group, settings).startsWith("recent-")) deferredGroupSorts.add(currentGroupId);
+    }
+
+    if (previousGroupId >= 0 && previousGroupId !== currentGroupId && deferredGroupSorts.has(previousGroupId)) {
+      deferredGroupSorts.delete(previousGroupId);
+      if (!startupRestoredTabIds.has(tabId)) {
+        const group = await chrome.tabGroups.get(previousGroupId).catch(() => null);
+        if (group) scheduleGroupSort(previousGroupId, null, group);
       }
     }
+    await saveActiveGroupState();
   });
+});
+
+chrome.tabGroups.onRemoved?.addListener((group) => {
+  if (deferredGroupSorts.delete(group.id)) saveActiveGroupState();
 });
 
 chrome.tabs.onRemoved.addListener((tabId, removeInfo) => {
@@ -597,7 +665,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
       const shouldSort = (changeInfo.title && mode.startsWith("title-"))
         || (changeInfo.url && mode.startsWith("url-"));
       if (!shouldSort) return;
-      scheduleGroupSort(tab.groupId, settings, group);
+      await requestAutomaticGroupSort(tab.groupId, tab.windowId, settings, group);
     });
   }
   if (changeInfo.url || changeInfo.status === "complete") {

@@ -88,10 +88,16 @@ async function sortTabsWithinGroup(groupId, sortMode, order = {}, recent = {}) {
 
   tabs.sort((a, b) => compareTabs(a, b, sortMode, order, recent));
   const firstIndex = Math.min(...tabs.map((tab) => tab.index));
-  // Insert from oldest to newest at the group's first position so newest ends up
-  // at the top in a vertical tab strip (or leftmost in a horizontal strip).
+  const activeTab = tabs.find((tab) => tab.active);
+  // Insert inactive tabs first, then the active tab at its final position. This
+  // avoids moving the selected tab while later tabs are still being rearranged.
   for (let index = tabs.length - 1; index >= 0; index -= 1) {
     const tab = tabs[index];
+    if (tab.id === activeTab?.id) continue;
     await chrome.tabs.move(tab.id, { windowId: tab.windowId, index: firstIndex });
+  }
+  if (activeTab) {
+    const activeIndex = tabs.findIndex((tab) => tab.id === activeTab.id);
+    await chrome.tabs.move(activeTab.id, { windowId: activeTab.windowId, index: firstIndex + activeIndex });
   }
 }
