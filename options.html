@@ -11,12 +11,15 @@
       <h1>Domain Tab Grouper settings</h1>
       <section>
         <h2>New tabs</h2>
-        <p>New web tabs join one group for their destination domain, even when opened from a different group. If no group exists, one is created. Existing tabs and duplicate groups for that domain are combined when a new tab targets it.</p>
-        <label class="checkbox-label">
-          <input id="auto-group-new-tabs" type="checkbox">
-          Automatically group new tabs by domain
+        <p>Choose what happens when you open a new tab. Pinned tabs are never grouped or unpinned.</p>
+        <label for="new-tab-mode">New tab behavior
+          <select id="new-tab-mode">
+            <option value="auto-group">Automatically group new tabs by domain</option>
+            <option value="keep-ungrouped">Keep new tabs ungrouped (break out of opener’s group)</option>
+            <option value="off">Off (let Chrome handle new tabs)</option>
+          </select>
         </label>
-        <p class="help">This affects new tabs only. Excluded and non-web tabs stay ungrouped. Existing duplicate groups for a domain are combined only when a new tab targets that domain.</p>
+        <p class="help">In auto-group mode, new web tabs join one group for their destination domain. Excluded and non-web tabs stay ungrouped after their opener when one is available.</p>
       </section>
       <section>
         <h2>Domain rules</h2>
@@ -30,6 +33,7 @@
             </select>
           </label>
           <button type="submit">Add rule</button>
+          <button id="apply-rules" class="secondary" type="button">Apply rules to open windows</button>
         </form>
         <ul id="rule-list"></ul>
       </section>

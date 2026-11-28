@@ -13,16 +13,14 @@ function cleanDomain(value) {
 }
 
 async function readSettings() {
-  return chrome.storage.local.get(["domainRules", "domainColors", "autoGroupNewTabs", "newTabPolicy"]);
+  return chrome.storage.local.get(["domainRules", "domainColors", "newTabMode", "autoGroupNewTabs", "newTabPolicy"]);
 }
 
-const autoGroupNewTabs = document.querySelector("#auto-group-new-tabs");
+const newTabModeSelect = document.querySelector("#new-tab-mode");
 
 async function loadNewTabSettings() {
   const settings = await readSettings();
-  autoGroupNewTabs.checked = typeof settings.autoGroupNewTabs === "boolean"
-    ? settings.autoGroupNewTabs
-    : settings.newTabPolicy !== "manual";
+  newTabModeSelect.value = normalizeNewTabMode(settings.newTabMode, settings.autoGroupNewTabs, settings.newTabPolicy);
 }
 
 async function refreshGroups() {
@@ -90,9 +88,24 @@ document.querySelector("#rule-form").addEventListener("submit", async (event) =>
   rules.push({ domain, action });
   await chrome.storage.local.set({ domainRules: rules });
   document.querySelector("#rule-domain").value = "";
-  statusMessage.textContent = "Rule saved and applied.";
-  await refreshGroups();
+  statusMessage.textContent = "Rule saved. Click “Apply rules to open windows” or group tabs to update existing tabs.";
   await render();
+});
+
+document.querySelector("#apply-rules").addEventListener("click", async () => {
+  const button = document.querySelector("#apply-rules");
+  button.disabled = true;
+  statusMessage.textContent = "Applying rules to open windows…";
+  try {
+    const result = await chrome.runtime.sendMessage({ type: "apply-rules-all-windows" });
+    statusMessage.textContent = result?.error
+      ? result.error
+      : `Applied rules across ${result.windows} window${result.windows === 1 ? "" : "s"} (${result.groups} domain groups).`;
+  } catch (error) {
+    statusMessage.textContent = error instanceof Error ? error.message : "Could not apply rules.";
+  } finally {
+    button.disabled = false;
+  }
 });
 
 document.querySelector("#color-form").addEventListener("submit", async (event) => {
@@ -115,11 +128,19 @@ document.querySelector("#color-form").addEventListener("submit", async (event) =
   await render();
 });
 
-autoGroupNewTabs.addEventListener("change", async () => {
-  await chrome.storage.local.set({ autoGroupNewTabs: autoGroupNewTabs.checked });
-  statusMessage.textContent = autoGroupNewTabs.checked
-    ? "New tabs will be grouped by destination domain."
-    : "Automatic grouping is off for new tabs.";
+newTabModeSelect.addEventListener("change", async () => {
+  const newTabMode = normalizeNewTabMode(newTabModeSelect.value);
+  await chrome.storage.local.set({
+    newTabSettingsSchemaVersion: 3,
+    newTabMode,
+    autoGroupNewTabs: newTabMode === "auto-group"
+  });
+  const messages = {
+    "auto-group": "New tabs will be automatically grouped by destination domain.",
+    "keep-ungrouped": "New tabs will stay ungrouped and break out of their opener’s group.",
+    off: "New-tab handling is off; Chrome will handle new tabs normally."
+  };
+  statusMessage.textContent = messages[newTabMode];
 });
 
 loadNewTabSettings();

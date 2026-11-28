@@ -17,7 +17,10 @@ const SORT_MODE_ALIASES = {
   url: "url-asc",
   recent: "recent-first"
 };
+const NEW_TAB_MODES = ["auto-group", "keep-ungrouped", "off"];
+const DEFAULT_NEW_TAB_MODE = "auto-group";
 const GROUP_COLORS = ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
+const TAB_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
 
 function domainFor(tab) {
   if (!tab?.url) return null;
@@ -62,15 +65,40 @@ function normalizeSortMode(sortMode) {
   return SORT_MODES.includes(normalized) ? normalized : DEFAULT_SORT_MODE;
 }
 
+function normalizeNewTabMode(mode, legacyAutoGroup = undefined, legacyPolicy = undefined) {
+  if (NEW_TAB_MODES.includes(mode)) return mode;
+  if (typeof legacyAutoGroup === "boolean") return legacyAutoGroup ? "auto-group" : "off";
+  if (legacyPolicy === "manual") return "off";
+  return DEFAULT_NEW_TAB_MODE;
+}
+
+function isTabEditLockError(error) {
+  const message = String(error?.message ?? error ?? "");
+  return /cannot be edited right now|dragging a tab/i.test(message);
+}
+
+async function withTabEditRetry(operation, { attempts = 4, baseDelayMs = 100 } = {}) {
+  let lastError;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      lastError = error;
+      if (!isTabEditLockError(error) || attempt === attempts - 1) throw error;
+      await new Promise((resolve) => setTimeout(resolve, baseDelayMs * (2 ** attempt)));
+    }
+  }
+  throw lastError;
+}
+
 function compareTabs(a, b, sortMode, order = {}, recent = {}) {
-  const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
   const mode = normalizeSortMode(sortMode);
   if (mode.startsWith("title-")) {
-    const comparison = collator.compare(a.title ?? "", b.title ?? "");
+    const comparison = TAB_COLLATOR.compare(a.title ?? "", b.title ?? "");
     return (mode === "title-desc" ? -comparison : comparison) || (a.index - b.index);
   }
   if (mode.startsWith("url-")) {
-    const comparison = collator.compare(a.url ?? "", b.url ?? "");
+    const comparison = TAB_COLLATOR.compare(a.url ?? "", b.url ?? "");
     return (mode === "url-desc" ? -comparison : comparison) || (a.index - b.index);
   }
   if (mode.startsWith("recent-")) {
@@ -83,7 +111,7 @@ function compareTabs(a, b, sortMode, order = {}, recent = {}) {
 
 async function sortTabsWithinGroup(groupId, sortMode, order = {}, recent = {}) {
   if (normalizeSortMode(sortMode) === "manual") return;
-  const tabs = await chrome.tabs.query({ groupId });
+  const tabs = (await chrome.tabs.query({ groupId })).filter((tab) => !tab.pinned);
   if (tabs.length < 2) return;
 
   const current = [...tabs].sort((a, b) => a.index - b.index);
@@ -95,11 +123,38 @@ async function sortTabsWithinGroup(groupId, sortMode, order = {}, recent = {}) {
   for (let position = 0; position < sorted.length; position += 1) {
     const wanted = sorted[position];
     const currentPosition = current.findIndex((tab) => tab.id === wanted.id);
-    if (currentPosition === position) continue;
+    if (currentPosition === position || currentPosition < 0) continue;
     // Everything before `position` is already final, so the wanted tab is
     // always further down; moving it up does not shift its own target index.
-    await chrome.tabs.move(wanted.id, { windowId: wanted.windowId, index: firstIndex + position });
+    try {
+      await withTabEditRetry(() => chrome.tabs.move(wanted.id, { windowId: wanted.windowId, index: firstIndex + position }));
+    } catch (error) {
+      if (/no tab with id/i.test(String(error?.message ?? error))) continue;
+      throw error;
+    }
     current.splice(currentPosition, 1);
     current.splice(position, 0, wanted);
   }
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    DEFAULT_SORT_MODE,
+    SORT_MODES,
+    SORT_MODE_LABELS,
+    SORT_MODE_ALIASES,
+    NEW_TAB_MODES,
+    DEFAULT_NEW_TAB_MODE,
+    GROUP_COLORS,
+    domainFor,
+    normalizedRuleDomain,
+    ruleMatches,
+    groupDomainFor,
+    normalizeSortMode,
+    normalizeNewTabMode,
+    isTabEditLockError,
+    withTabEditRetry,
+    compareTabs,
+    sortTabsWithinGroup
+  };
 }
