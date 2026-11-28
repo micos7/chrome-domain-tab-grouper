@@ -48,6 +48,7 @@ section > label { margin: 14px 0; }
 .checkbox-label input { min-width: 0; margin: 0; }
 [hidden] { display: none !important; }
 form { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; }
+.field-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
 label { display: grid; gap: 4px; font-weight: 600; }
 input, select { min-width: 200px; padding: 8px; border: 1px solid var(--input-border); border-radius: 6px; color: var(--text); background: var(--input-bg); font: inherit; }
 input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }

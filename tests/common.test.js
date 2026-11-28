@@ -15,6 +15,9 @@ const {
   normalizeSortMode,
   normalizeNewTabMode,
   normalizeMinTabsPerGroup,
+  normalizeGroupOrderMode,
+  normalizeUngroupedPosition,
+  compareGroupEntries,
   isTabEditLockError,
   withTabEditRetry,
   compareTabs,
@@ -186,4 +189,18 @@ test("formatGroupTitle and stripTabCountSuffix round-trip tab counts cleanly", (
   assert.equal(titled, "github (4)");
   assert.equal(stripTabCountSuffix(titled), "github");
   assert.equal(formatGroupTitle("My Work", { titleStyle: "short", isCustom: true, tabCount: 2, showTabCount: true }), "My Work (2)");
+});
+
+test("compareGroupEntries orders groups by name, size, and recency", () => {
+  assert.equal(normalizeGroupOrderMode("invalid"), "manual");
+  assert.equal(normalizeUngroupedPosition("invalid"), "keep");
+  const groups = [
+    { id: 1, title: "zebra (2)", size: 2, firstIndex: 0, latestRecent: 50 },
+    { id: 2, title: "alpha (5)", size: 5, firstIndex: 2, latestRecent: 10 },
+    { id: 3, title: "docs (1)", size: 1, firstIndex: 7, latestRecent: 90 }
+  ];
+  assert.deepEqual([...groups].sort((a, b) => compareGroupEntries(a, b, "alpha-asc")).map((g) => g.id), [2, 3, 1]);
+  assert.deepEqual([...groups].sort((a, b) => compareGroupEntries(a, b, "alpha-desc")).map((g) => g.id), [1, 3, 2]);
+  assert.deepEqual([...groups].sort((a, b) => compareGroupEntries(a, b, "size-desc")).map((g) => g.id), [2, 1, 3]);
+  assert.deepEqual([...groups].sort((a, b) => compareGroupEntries(a, b, "recent-desc")).map((g) => g.id), [3, 1, 2]);
 });

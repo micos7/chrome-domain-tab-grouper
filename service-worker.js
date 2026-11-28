@@ -282,7 +282,11 @@ async function loadSettings() {
     "combineSubdomainsByDefault",
     "autoColorGroups",
     "titleStyle",
-    "showTabCount"
+    "showTabCount",
+    "groupOrderMode",
+    "ungroupedPosition",
+    "autoCollapseInactive",
+    "keepAudibleGroupsExpanded"
   ]);
   const newTabMode = normalizeNewTabMode(saved.newTabMode, saved.autoGroupNewTabs, saved.newTabPolicy);
   return {
@@ -301,7 +305,11 @@ async function loadSettings() {
     combineSubdomainsByDefault: Boolean(saved.combineSubdomainsByDefault),
     autoColorGroups: Boolean(saved.autoColorGroups),
     titleStyle: normalizeTitleStyle(saved.titleStyle),
-    showTabCount: Boolean(saved.showTabCount)
+    showTabCount: Boolean(saved.showTabCount),
+    groupOrderMode: normalizeGroupOrderMode(saved.groupOrderMode),
+    ungroupedPosition: normalizeUngroupedPosition(saved.ungroupedPosition),
+    autoCollapseInactive: Boolean(saved.autoCollapseInactive),
+    keepAudibleGroupsExpanded: saved.keepAudibleGroupsExpanded !== false
   };
 }
 
@@ -629,7 +637,86 @@ async function groupWindow(windowId) {
     if (groupId !== null) groupedCount += 1;
   }
   await cleanupSmallGroups(windowId, settings);
+  await arrangeGroupsInWindow(windowId, settings);
   return groupedCount;
+}
+
+async function arrangeGroupsInWindow(windowId, settings = null) {
+  settings ??= await loadSettings();
+  if (settings.groupOrderMode === "manual" && settings.ungroupedPosition === "keep") return;
+
+  const [tabs, groups, metadata] = await Promise.all([
+    chrome.tabs.query({ windowId }),
+    chrome.tabGroups.query({ windowId }),
+    chrome.storage.local.get(["tabRecentOrder"])
+  ]);
+  if (!groups.length) return;
+
+  const recent = metadata.tabRecentOrder ?? {};
+  const pinnedCount = tabs.filter((tab) => tab.pinned).length;
+  const ungroupedTabs = tabs
+    .filter((tab) => !tab.pinned && tab.groupId < 0 && tab.id !== undefined)
+    .sort((a, b) => a.index - b.index);
+
+  const entries = groups.map((group) => {
+    const groupTabs = tabs.filter((tab) => tab.groupId === group.id && !tab.pinned);
+    const firstIndex = groupTabs.length ? Math.min(...groupTabs.map((t) => t.index)) : Number.MAX_SAFE_INTEGER;
+    const latestRecent = groupTabs.length ? Math.max(...groupTabs.map((t) => Number(recent[t.id]) || 0)) : 0;
+    return {
+      id: group.id,
+      title: group.title ?? "",
+      size: groupTabs.length,
+      firstIndex,
+      latestRecent
+    };
+  }).filter((entry) => entry.size > 0);
+
+  if (!entries.length) return;
+  const sortedEntries = settings.groupOrderMode === "manual"
+    ? [...entries].sort((a, b) => a.firstIndex - b.firstIndex)
+    : [...entries].sort((a, b) => compareGroupEntries(a, b, settings.groupOrderMode));
+
+  let cursor = pinnedCount;
+  if (settings.ungroupedPosition === "start") {
+    for (const tab of ungroupedTabs) {
+      await withTabEditRetry(() => chrome.tabs.move(tab.id, { windowId, index: cursor })).catch(() => {});
+      cursor += 1;
+    }
+  }
+
+  for (const entry of sortedEntries) {
+    await withTabEditRetry(() => chrome.tabGroups.move(entry.id, { windowId, index: cursor })).catch(() => {});
+    cursor += entry.size;
+  }
+
+  if (settings.ungroupedPosition === "end") {
+    for (const tab of ungroupedTabs) {
+      await withTabEditRetry(() => chrome.tabs.move(tab.id, { windowId, index: -1 })).catch(() => {});
+    }
+  }
+}
+
+async function applyAutoCollapse(windowId, activeGroupId, settings = null) {
+  settings ??= await loadSettings();
+  if (!settings.autoCollapseInactive) return;
+  const [groups, tabs] = await Promise.all([
+    chrome.tabGroups.query({ windowId }),
+    chrome.tabs.query({ windowId })
+  ]);
+  for (const group of groups) {
+    if (group.id === activeGroupId) {
+      if (group.collapsed) {
+        await withTabEditRetry(() => chrome.tabGroups.update(group.id, { collapsed: false })).catch(() => {});
+      }
+      continue;
+    }
+    if (group.collapsed) continue;
+    if (settings.keepAudibleGroupsExpanded) {
+      const hasAudible = tabs.some((tab) => tab.groupId === group.id && tab.audible);
+      if (hasAudible) continue;
+    }
+    await withTabEditRetry(() => chrome.tabGroups.update(group.id, { collapsed: true })).catch(() => {});
+  }
 }
 
 async function applyRulesToAllWindows() {
@@ -874,11 +961,12 @@ chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
     const previousGroupId = activeGroupByWindow.get(windowId) ?? -1;
     activeGroupByWindow.set(windowId, currentGroupId);
 
+    const settings = await loadSettings();
+
     // Activating a tab makes its group stale in recent-* modes, but sorting now
     // would yank the clicked tab to the top. Defer until the user leaves.
     if (currentGroupId >= 0) {
       const group = await chrome.tabGroups.get(currentGroupId).catch(() => null);
-      const settings = await loadSettings();
       if (group && sortModeForGroup(group, settings).startsWith("recent-")) deferredGroupSorts.add(currentGroupId);
     }
 
@@ -888,6 +976,9 @@ chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
         const group = await chrome.tabGroups.get(previousGroupId).catch(() => null);
         if (group) scheduleGroupSort(previousGroupId, null, group);
       }
+    }
+    if (!startupRestoreInProgress && !startupRestoredTabIds.has(tabId) && !workspaceRestoreWindowIds.has(windowId)) {
+      await applyAutoCollapse(windowId, currentGroupId, settings);
     }
     await saveActiveGroupState();
   });
@@ -1024,6 +1115,17 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
   if (message?.type === "refresh-existing-groups") {
     refreshExistingGroups().then(() => sendResponse({ ok: true })).catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "arrange-all-windows") {
+    (async () => {
+      const settings = await loadSettings();
+      const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
+      for (const win of windows) {
+        if (win.id !== undefined) await arrangeGroupsInWindow(win.id, settings);
+      }
+      sendResponse({ ok: true });
+    })().catch((error) => sendResponse({ error: error.message }));
     return true;
   }
   if (message?.type === "restore-workspace") {

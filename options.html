@@ -63,6 +63,36 @@
         </label>
       </section>
       <section>
+        <h2>Group strip &amp; focus mode</h2>
+        <p>Control how groups are arranged across the tab strip when grouping and optionally collapse inactive groups automatically.</p>
+        <div class="field-row">
+          <label for="group-order-mode">Group order on tab strip
+            <select id="group-order-mode">
+              <option value="manual">Manual (keep current order)</option>
+              <option value="alpha-asc">Group name A–Z</option>
+              <option value="alpha-desc">Group name Z–A</option>
+              <option value="size-desc">Largest groups first</option>
+              <option value="recent-desc">Most recently active first</option>
+            </select>
+          </label>
+          <label for="ungrouped-position">Ungrouped tabs position
+            <select id="ungrouped-position">
+              <option value="keep">Keep in place</option>
+              <option value="end">Place after groups</option>
+              <option value="start">Place before groups</option>
+            </select>
+          </label>
+        </div>
+        <label class="checkbox-label">
+          <input id="auto-collapse-inactive" type="checkbox">
+          Auto-collapse inactive groups when switching tabs (Accordion Focus Mode)
+        </label>
+        <label class="checkbox-label">
+          <input id="keep-audible-expanded" type="checkbox">
+          Keep groups playing audio expanded in Focus Mode
+        </label>
+      </section>
+      <section>
         <h2>Custom named groups</h2>
         <p>Combine multiple domains, wildcards, or URL path prefixes (such as <code>github.com/my-org/*</code>) into one named group with a chosen color. Exclusions still take priority.</p>
         <form id="custom-group-form">

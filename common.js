@@ -22,6 +22,10 @@ const DEFAULT_NEW_TAB_MODE = "auto-group";
 const DEFAULT_MIN_TABS_PER_GROUP = 1;
 const TITLE_STYLES = ["domain", "short", "capitalized"];
 const DEFAULT_TITLE_STYLE = "domain";
+const GROUP_ORDER_MODES = ["manual", "alpha-asc", "alpha-desc", "size-desc", "recent-desc"];
+const DEFAULT_GROUP_ORDER_MODE = "manual";
+const UNGROUPED_POSITIONS = ["keep", "end", "start"];
+const DEFAULT_UNGROUPED_POSITION = "keep";
 const GROUP_COLORS = ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
 const AUTO_GROUP_COLORS = ["blue", "green", "purple", "orange", "cyan", "pink", "yellow", "red"];
 const TAB_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
@@ -253,6 +257,33 @@ function normalizeMinTabsPerGroup(value) {
   return Math.min(num, 10);
 }
 
+function normalizeGroupOrderMode(mode) {
+  return GROUP_ORDER_MODES.includes(mode) ? mode : DEFAULT_GROUP_ORDER_MODE;
+}
+
+function normalizeUngroupedPosition(position) {
+  return UNGROUPED_POSITIONS.includes(position) ? position : DEFAULT_UNGROUPED_POSITION;
+}
+
+function compareGroupEntries(a, b, mode) {
+  const normalized = normalizeGroupOrderMode(mode);
+  const titleA = stripTabCountSuffix(a.title ?? "");
+  const titleB = stripTabCountSuffix(b.title ?? "");
+  if (normalized === "alpha-asc") {
+    return TAB_COLLATOR.compare(titleA, titleB) || (a.firstIndex - b.firstIndex);
+  }
+  if (normalized === "alpha-desc") {
+    return TAB_COLLATOR.compare(titleB, titleA) || (a.firstIndex - b.firstIndex);
+  }
+  if (normalized === "size-desc") {
+    return (b.size - a.size) || TAB_COLLATOR.compare(titleA, titleB) || (a.firstIndex - b.firstIndex);
+  }
+  if (normalized === "recent-desc") {
+    return (b.latestRecent - a.latestRecent) || TAB_COLLATOR.compare(titleA, titleB) || (a.firstIndex - b.firstIndex);
+  }
+  return a.firstIndex - b.firstIndex;
+}
+
 function isTabEditLockError(error) {
   const message = String(error?.message ?? error ?? "");
   return /cannot be edited right now|dragging a tab/i.test(message);
@@ -329,6 +360,10 @@ if (typeof module !== "undefined" && module.exports) {
     DEFAULT_MIN_TABS_PER_GROUP,
     TITLE_STYLES,
     DEFAULT_TITLE_STYLE,
+    GROUP_ORDER_MODES,
+    DEFAULT_GROUP_ORDER_MODE,
+    UNGROUPED_POSITIONS,
+    DEFAULT_UNGROUPED_POSITION,
     GROUP_COLORS,
     AUTO_GROUP_COLORS,
     domainFor,
@@ -348,6 +383,9 @@ if (typeof module !== "undefined" && module.exports) {
     normalizeSortMode,
     normalizeNewTabMode,
     normalizeMinTabsPerGroup,
+    normalizeGroupOrderMode,
+    normalizeUngroupedPosition,
+    compareGroupEntries,
     isTabEditLockError,
     withTabEditRetry,
     compareTabs,

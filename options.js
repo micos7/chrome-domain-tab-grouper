@@ -50,7 +50,11 @@ async function readSettings() {
     "combineSubdomainsByDefault",
     "autoColorGroups",
     "titleStyle",
-    "showTabCount"
+    "showTabCount",
+    "groupOrderMode",
+    "ungroupedPosition",
+    "autoCollapseInactive",
+    "keepAudibleGroupsExpanded"
   ]);
 }
 
@@ -62,6 +66,10 @@ const combineSubdomainsCheckbox = document.querySelector("#combine-subdomains-de
 const autoColorCheckbox = document.querySelector("#auto-color-groups");
 const titleStyleSelect = document.querySelector("#title-style");
 const showTabCountCheckbox = document.querySelector("#show-tab-count");
+const groupOrderModeSelect = document.querySelector("#group-order-mode");
+const ungroupedPositionSelect = document.querySelector("#ungrouped-position");
+const autoCollapseCheckbox = document.querySelector("#auto-collapse-inactive");
+const keepAudibleCheckbox = document.querySelector("#keep-audible-expanded");
 
 async function loadNewTabSettings() {
   const settings = await readSettings();
@@ -73,6 +81,10 @@ async function loadNewTabSettings() {
   autoColorCheckbox.checked = Boolean(settings.autoColorGroups);
   titleStyleSelect.value = normalizeTitleStyle(settings.titleStyle);
   showTabCountCheckbox.checked = Boolean(settings.showTabCount);
+  groupOrderModeSelect.value = normalizeGroupOrderMode(settings.groupOrderMode);
+  ungroupedPositionSelect.value = normalizeUngroupedPosition(settings.ungroupedPosition);
+  autoCollapseCheckbox.checked = Boolean(settings.autoCollapseInactive);
+  keepAudibleCheckbox.checked = settings.keepAudibleGroupsExpanded !== false;
 }
 
 async function refreshGroups() {
@@ -279,6 +291,34 @@ showTabCountCheckbox.addEventListener("change", async () => {
   statusMessage.textContent = showTabCountCheckbox.checked
     ? "Tab counts enabled in extension-managed group titles."
     : "Tab counts removed from extension-managed group titles.";
+});
+
+groupOrderModeSelect.addEventListener("change", async () => {
+  const groupOrderMode = normalizeGroupOrderMode(groupOrderModeSelect.value);
+  await chrome.storage.local.set({ groupOrderMode });
+  await chrome.runtime.sendMessage({ type: "arrange-all-windows" }).catch(() => {});
+  statusMessage.textContent = "Group strip order saved and applied.";
+});
+
+ungroupedPositionSelect.addEventListener("change", async () => {
+  const ungroupedPosition = normalizeUngroupedPosition(ungroupedPositionSelect.value);
+  await chrome.storage.local.set({ ungroupedPosition });
+  await chrome.runtime.sendMessage({ type: "arrange-all-windows" }).catch(() => {});
+  statusMessage.textContent = "Ungrouped tab position saved and applied.";
+});
+
+autoCollapseCheckbox.addEventListener("change", async () => {
+  await chrome.storage.local.set({ autoCollapseInactive: autoCollapseCheckbox.checked });
+  statusMessage.textContent = autoCollapseCheckbox.checked
+    ? "Focus Mode enabled: inactive groups will collapse when you switch tabs."
+    : "Focus Mode disabled.";
+});
+
+keepAudibleCheckbox.addEventListener("change", async () => {
+  await chrome.storage.local.set({ keepAudibleGroupsExpanded: keepAudibleCheckbox.checked });
+  statusMessage.textContent = keepAudibleCheckbox.checked
+    ? "Groups playing audio will stay expanded in Focus Mode."
+    : "Focus Mode will also collapse groups playing audio.";
 });
 
 async function saveCustomGroup(name, patterns, color) {
