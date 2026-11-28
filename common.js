@@ -19,6 +19,7 @@ const SORT_MODE_ALIASES = {
 };
 const NEW_TAB_MODES = ["auto-group", "keep-ungrouped", "off"];
 const DEFAULT_NEW_TAB_MODE = "auto-group";
+const DEFAULT_MIN_TABS_PER_GROUP = 1;
 const GROUP_COLORS = ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
 const TAB_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
 
@@ -70,6 +71,12 @@ function normalizeNewTabMode(mode, legacyAutoGroup = undefined, legacyPolicy = u
   if (typeof legacyAutoGroup === "boolean") return legacyAutoGroup ? "auto-group" : "off";
   if (legacyPolicy === "manual") return "off";
   return DEFAULT_NEW_TAB_MODE;
+}
+
+function normalizeMinTabsPerGroup(value) {
+  const num = Number.parseInt(value, 10);
+  if (!Number.isFinite(num) || num < 1) return DEFAULT_MIN_TABS_PER_GROUP;
+  return Math.min(num, 10);
 }
 
 function isTabEditLockError(error) {
@@ -145,6 +152,7 @@ if (typeof module !== "undefined" && module.exports) {
     SORT_MODE_ALIASES,
     NEW_TAB_MODES,
     DEFAULT_NEW_TAB_MODE,
+    DEFAULT_MIN_TABS_PER_GROUP,
     GROUP_COLORS,
     domainFor,
     normalizedRuleDomain,
@@ -152,6 +160,7 @@ if (typeof module !== "undefined" && module.exports) {
     groupDomainFor,
     normalizeSortMode,
     normalizeNewTabMode,
+    normalizeMinTabsPerGroup,
     isTabEditLockError,
     withTabEditRetry,
     compareTabs,

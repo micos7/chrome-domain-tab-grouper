@@ -13,14 +13,29 @@ function cleanDomain(value) {
 }
 
 async function readSettings() {
-  return chrome.storage.local.get(["domainRules", "domainColors", "newTabMode", "autoGroupNewTabs", "newTabPolicy"]);
+  return chrome.storage.local.get([
+    "domainRules",
+    "domainColors",
+    "newTabMode",
+    "autoGroupNewTabs",
+    "newTabPolicy",
+    "minTabsPerGroup",
+    "autoUngroupBelowMin",
+    "regroupOnNavigation"
+  ]);
 }
 
 const newTabModeSelect = document.querySelector("#new-tab-mode");
+const minTabsSelect = document.querySelector("#min-tabs-per-group");
+const autoUngroupCheckbox = document.querySelector("#auto-ungroup-below-min");
+const regroupOnNavCheckbox = document.querySelector("#regroup-on-navigation");
 
 async function loadNewTabSettings() {
   const settings = await readSettings();
   newTabModeSelect.value = normalizeNewTabMode(settings.newTabMode, settings.autoGroupNewTabs, settings.newTabPolicy);
+  minTabsSelect.value = String(normalizeMinTabsPerGroup(settings.minTabsPerGroup));
+  autoUngroupCheckbox.checked = Boolean(settings.autoUngroupBelowMin);
+  regroupOnNavCheckbox.checked = Boolean(settings.regroupOnNavigation);
 }
 
 async function refreshGroups() {
@@ -147,6 +162,28 @@ newTabModeSelect.addEventListener("change", async () => {
     off: "New-tab handling is off; Chrome will handle new tabs normally."
   };
   statusMessage.textContent = messages[newTabMode];
+});
+
+minTabsSelect.addEventListener("change", async () => {
+  const minTabsPerGroup = normalizeMinTabsPerGroup(minTabsSelect.value);
+  await chrome.storage.local.set({ minTabsPerGroup });
+  statusMessage.textContent = minTabsPerGroup === 1
+    ? "Groups will be created starting from 1 tab."
+    : `Groups will require at least ${minTabsPerGroup} matching tabs.`;
+});
+
+autoUngroupCheckbox.addEventListener("change", async () => {
+  await chrome.storage.local.set({ autoUngroupBelowMin: autoUngroupCheckbox.checked });
+  statusMessage.textContent = autoUngroupCheckbox.checked
+    ? "Extension-managed groups below the minimum tab count will auto-ungroup."
+    : "Existing groups will stay intact even if tabs are closed.";
+});
+
+regroupOnNavCheckbox.addEventListener("change", async () => {
+  await chrome.storage.local.set({ regroupOnNavigation: regroupOnNavCheckbox.checked });
+  statusMessage.textContent = regroupOnNavCheckbox.checked
+    ? "Tabs navigating to another domain will automatically move to the matching group."
+    : "Same-tab navigation will keep tabs in their current group.";
 });
 
 loadNewTabSettings();

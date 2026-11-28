@@ -7,6 +7,7 @@ const {
   groupDomainFor,
   normalizeSortMode,
   normalizeNewTabMode,
+  normalizeMinTabsPerGroup,
   isTabEditLockError,
   withTabEditRetry,
   compareTabs,
@@ -110,4 +111,11 @@ test("normalizedRuleDomain and ruleMatches normalize protocol, www, and trailing
   assert.equal(normalizedRuleDomain(" https://www.Example.com/ "), "example.com");
   assert.equal(ruleMatches("sub.example.com", "example.com"), true);
   assert.equal(ruleMatches("badexample.com", "example.com"), false);
+});
+
+test("normalizeMinTabsPerGroup clamps values cleanly", () => {
+  assert.equal(normalizeMinTabsPerGroup(undefined), 1);
+  assert.equal(normalizeMinTabsPerGroup(0), 1);
+  assert.equal(normalizeMinTabsPerGroup("3"), 3);
+  assert.equal(normalizeMinTabsPerGroup(99), 10);
 });

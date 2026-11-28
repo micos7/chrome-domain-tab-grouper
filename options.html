@@ -20,6 +20,24 @@
           </select>
         </label>
         <p class="help">In auto-group mode, new web tabs join one group for their destination domain. Excluded and non-web tabs stay ungrouped after their opener when one is available.</p>
+        <label for="min-tabs-per-group">Minimum tabs required to create a group
+          <select id="min-tabs-per-group">
+            <option value="1">1 tab (group every matching tab)</option>
+            <option value="2">2 tabs (avoid single-tab groups)</option>
+            <option value="3">3 tabs</option>
+            <option value="4">4 tabs</option>
+            <option value="5">5 tabs</option>
+          </select>
+        </label>
+        <label class="checkbox-label">
+          <input id="auto-ungroup-below-min" type="checkbox">
+          Automatically ungroup extension-managed groups when they drop below the minimum
+        </label>
+        <label class="checkbox-label">
+          <input id="regroup-on-navigation" type="checkbox">
+          Move tabs to a new group when navigating to a different domain in the same tab
+        </label>
+        <p class="help">Live navigation re-grouping only moves ungrouped tabs or tabs inside extension-managed groups (manually created groups are never touched).</p>
       </section>
       <section>
         <h2>Domain rules</h2>
