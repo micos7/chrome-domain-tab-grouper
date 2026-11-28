@@ -61,7 +61,13 @@ async function render() {
   for (const [domain, color] of Object.entries(settings.domainColors ?? {})) {
     const row = document.createElement("li");
     const description = document.createElement("span");
-    description.textContent = `${domain} — ${color}`;
+    description.className = "color-item";
+    const swatch = document.createElement("span");
+    swatch.className = `color-swatch swatch-${GROUP_COLORS.includes(color) ? color : "grey"}`;
+    swatch.setAttribute("aria-hidden", "true");
+    const label = document.createElement("span");
+    label.textContent = `${domain} — ${color}`;
+    description.append(swatch, label);
     row.append(description, addDeleteButton(domain, async () => {
       const latest = await readSettings();
       const colors = latest.domainColors ?? {};
