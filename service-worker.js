@@ -899,37 +899,36 @@ async function sortAllGroups() {
   }
 }
 
-async function restoreWorkspace(workspace) {
-  const isWebUrl = (value) => {
-    try {
-      const url = new URL(value);
-      return url.protocol === "http:" || url.protocol === "https:";
-    } catch {
-      return false;
-    }
-  };
-  const tabsToRestore = (workspace.tabs ?? []).filter((tab) => isWebUrl(tab.url));
+async function restoreWorkspace(workspace, { targetWindowId = null } = {}) {
+  const tabsToRestore = (workspace.tabs ?? []).filter((tab) => isHttpUrl(tab.url));
   if (!tabsToRestore.length) throw new Error("This workspace has no restorable web tabs.");
 
   let windowId;
+  const createdNewWindow = targetWindowId === null || targetWindowId === undefined;
   try {
-    const createdWindow = await chrome.windows.create({
-      url: "about:blank",
-      focused: true
-    });
-    windowId = createdWindow.id;
-    if (windowId === undefined) throw new Error("Chrome did not create a new window.");
+    let placeholder = null;
+    if (createdNewWindow) {
+      const createdWindow = await chrome.windows.create({
+        url: "about:blank",
+        focused: true
+      });
+      windowId = createdWindow.id;
+      if (windowId === undefined) throw new Error("Chrome did not create a new window.");
+      placeholder = createdWindow.tabs?.[0] ?? (await chrome.tabs.query({ windowId }))[0];
+    } else {
+      windowId = targetWindowId;
+    }
     workspaceRestoreWindowIds.add(windowId);
 
-    const placeholder = createdWindow.tabs?.[0] ?? (await chrome.tabs.query({ windowId }))[0];
     const createdTabs = [];
     for (let index = 0; index < tabsToRestore.length; index += 1) {
-      createdTabs.push(await chrome.tabs.create({
+      const createOpts = {
         windowId,
         url: tabsToRestore[index].url,
-        index: index + 1,
         active: false
-      }));
+      };
+      if (createdNewWindow) createOpts.index = index + 1;
+      createdTabs.push(await chrome.tabs.create(createOpts));
     }
     if (createdTabs.length !== tabsToRestore.length) {
       throw new Error("Chrome did not restore all workspace tabs.");
@@ -958,7 +957,7 @@ async function restoreWorkspace(workspace) {
     for (const group of groups) {
       const tabIds = tabIdByKey.get(group.key) ?? [];
       if (!tabIds.length) continue;
-      const groupId = await withTabEditRetry(() => chrome.tabs.group({ tabIds }));
+      const groupId = await withTabEditRetry(() => chrome.tabs.group({ tabIds, createProperties: { windowId } }));
       await withTabEditRetry(() => chrome.tabGroups.update(groupId, {
         title: group.title,
         color: GROUP_COLORS.includes(group.color) ? group.color : "grey"
@@ -966,7 +965,7 @@ async function restoreWorkspace(workspace) {
       restoredCollapsedGroups.push({ groupId, collapsed: Boolean(group.collapsed) });
       restoredGroupPreferences[groupId] = {
         mode: "manual",
-        title: group.title ?? "",
+        title: stripTabCountSuffix(group.title ?? ""),
         color: GROUP_COLORS.includes(group.color) ? group.color : "grey"
       };
     }
@@ -984,9 +983,9 @@ async function restoreWorkspace(workspace) {
       await withTabEditRetry(() => chrome.tabGroups.update(group.groupId, { collapsed: group.collapsed }));
     }
 
-    return { skipped: (workspace.tabs?.length ?? 0) - tabsToRestore.length };
+    return { skipped: (workspace.tabs?.length ?? 0) - tabsToRestore.length, merged: !createdNewWindow };
   } catch (error) {
-    if (windowId !== undefined) await chrome.windows.remove(windowId).catch(() => {});
+    if (createdNewWindow && windowId !== undefined) await chrome.windows.remove(windowId).catch(() => {});
     throw error;
   } finally {
     if (windowId !== undefined) workspaceRestoreWindowIds.delete(windowId);
@@ -1298,7 +1297,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
   if (message?.type === "restore-workspace") {
-    restoreWorkspace(message.workspace)
+    restoreWorkspace(message.workspace, { targetWindowId: message.targetWindowId ?? null })
       .then((result) => sendResponse(result))
       .catch((error) => sendResponse({ error: error.message }));
     return true;

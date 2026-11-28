@@ -18,6 +18,8 @@ const {
   normalizeGroupOrderMode,
   normalizeUngroupedPosition,
   duplicateKeyForUrl,
+  buildBackupPayload,
+  sanitizeBackupPayload,
   compareGroupEntries,
   isTabEditLockError,
   withTabEditRetry,
@@ -216,4 +218,37 @@ test("duplicateKeyForUrl handles exact, ignore-hash, and ignore-tracking modes",
   );
   assert.equal(duplicateKeyForUrl(a, "ignore-tracking"), duplicateKeyForUrl(b, "ignore-tracking"));
   assert.equal(duplicateKeyForUrl("chrome://extensions/#tab", "ignore-hash"), "chrome://extensions/");
+});
+
+test("buildBackupPayload and sanitizeBackupPayload round-trip valid data and strip invalid entries", () => {
+  const payload = buildBackupPayload({
+    sortMode: "title-asc",
+    newTabMode: "auto-group",
+    minTabsPerGroup: 2,
+    autoCollapseInactive: true,
+    domainRules: [{ domain: "Example.COM", action: "combine" }],
+    customGroups: [{ name: "Work", color: "blue", patterns: ["github.com", "linear.app"] }],
+    domainColors: { "example.com": "orange" },
+    savedWorkspaces: [{
+      id: "ws-1",
+      name: "Research",
+      savedAt: 1000,
+      tabs: [
+        { url: "https://example.com", pinned: false, active: true, groupKey: "1" },
+        { url: "chrome://settings", pinned: false, active: false, groupKey: null }
+      ],
+      groups: [{ key: "1", title: "example.com", color: "invalid-color", collapsed: true, firstIndex: 0 }]
+    }]
+  });
+
+  const clean = sanitizeBackupPayload(payload);
+  assert.equal(clean.sortMode, "title-asc");
+  assert.equal(clean.minTabsPerGroup, 2);
+  assert.equal(clean.autoCollapseInactive, true);
+  assert.deepEqual(clean.domainRules, [{ domain: "example.com", action: "combine" }]);
+  assert.deepEqual(clean.customGroups, [{ name: "Work", color: "blue", patterns: ["github.com", "linear.app"] }]);
+  assert.equal(clean.savedWorkspaces.length, 1);
+  assert.equal(clean.savedWorkspaces[0].tabs.length, 1);
+  assert.equal(clean.savedWorkspaces[0].groups[0].color, "grey");
+  assert.throws(() => sanitizeBackupPayload(null), /JSON object/);
 });

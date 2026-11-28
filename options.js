@@ -358,5 +358,54 @@ for (const button of document.querySelectorAll(".preset-btn")) {
   });
 }
 
+document.querySelector("#export-backup").addEventListener("click", async () => {
+  try {
+    const all = await chrome.storage.local.get(null);
+    const payload = buildBackupPayload(all);
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const stamp = new Date().toISOString().slice(0, 10);
+    link.href = url;
+    link.download = `domain-tab-grouper-backup-${stamp}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    statusMessage.textContent = `Exported backup (${payload.savedWorkspaces.length} workspace${payload.savedWorkspaces.length === 1 ? "" : "s"}).`;
+  } catch (error) {
+    statusMessage.textContent = error instanceof Error ? error.message : "Could not export backup.";
+  }
+});
+
+const importFileInput = document.querySelector("#import-backup-file");
+document.querySelector("#import-backup").addEventListener("click", () => {
+  importFileInput.value = "";
+  importFileInput.click();
+});
+
+importFileInput.addEventListener("change", async () => {
+  const file = importFileInput.files?.[0];
+  if (!file) return;
+  try {
+    const parsed = JSON.parse(await file.text());
+    const sanitized = sanitizeBackupPayload(parsed);
+    const mergeWorkspaces = document.querySelector("#merge-imported-workspaces").checked;
+    if (mergeWorkspaces) {
+      const existing = (await chrome.storage.local.get("savedWorkspaces")).savedWorkspaces ?? [];
+      const byName = new Map(existing.map((ws) => [ws.name.toLocaleLowerCase(), ws]));
+      for (const ws of sanitized.savedWorkspaces) {
+        byName.set(ws.name.toLocaleLowerCase(), ws);
+      }
+      sanitized.savedWorkspaces = [...byName.values()];
+    }
+    await chrome.storage.local.set(sanitized);
+    await loadNewTabSettings();
+    await render();
+    await refreshGroups();
+    statusMessage.textContent = `Imported settings, ${sanitized.domainRules.length} rules, ${sanitized.customGroups.length} custom groups, and ${sanitized.savedWorkspaces.length} workspaces.`;
+  } catch (error) {
+    statusMessage.textContent = error instanceof Error ? `Import failed: ${error.message}` : "Could not import backup file.";
+  }
+});
+
 loadNewTabSettings();
 render();

@@ -32,6 +32,7 @@ const TRACKING_QUERY_PARAMS = new Set([
   "fbclid", "gclid", "dclid", "msclkid", "mc_cid", "mc_eid",
   "igshid", "_hsenc", "_hsmi", "ref", "ref_src", "si", "spm"
 ]);
+const EXPORT_SCHEMA_VERSION = 2;
 const GROUP_COLORS = ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
 const AUTO_GROUP_COLORS = ["blue", "green", "purple", "orange", "cyan", "pink", "yellow", "red"];
 const TAB_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
@@ -299,6 +300,149 @@ function duplicateKeyForUrl(rawUrl, matchMode = DEFAULT_DUPLICATE_MATCH_MODE) {
   }
 }
 
+function isHttpUrl(value) {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function buildBackupPayload(saved = {}) {
+  const newTabMode = normalizeNewTabMode(saved.newTabMode, saved.autoGroupNewTabs, saved.newTabPolicy);
+  return {
+    schemaVersion: EXPORT_SCHEMA_VERSION,
+    exportedAt: new Date().toISOString(),
+    settings: {
+      sortMode: normalizeSortMode(saved.sortMode),
+      newTabMode,
+      minTabsPerGroup: normalizeMinTabsPerGroup(saved.minTabsPerGroup),
+      autoUngroupBelowMin: Boolean(saved.autoUngroupBelowMin),
+      regroupOnNavigation: Boolean(saved.regroupOnNavigation),
+      combineSubdomainsByDefault: Boolean(saved.combineSubdomainsByDefault),
+      autoColorGroups: Boolean(saved.autoColorGroups),
+      titleStyle: normalizeTitleStyle(saved.titleStyle),
+      showTabCount: Boolean(saved.showTabCount),
+      groupOrderMode: normalizeGroupOrderMode(saved.groupOrderMode),
+      ungroupedPosition: normalizeUngroupedPosition(saved.ungroupedPosition),
+      autoCollapseInactive: Boolean(saved.autoCollapseInactive),
+      keepAudibleGroupsExpanded: saved.keepAudibleGroupsExpanded !== false
+    },
+    domainRules: Array.isArray(saved.domainRules) ? saved.domainRules : [],
+    customGroups: Array.isArray(saved.customGroups) ? saved.customGroups : [],
+    domainColors: saved.domainColors && typeof saved.domainColors === "object" ? saved.domainColors : {},
+    groupSortModesByTitle: saved.groupSortModesByTitle && typeof saved.groupSortModesByTitle === "object" ? saved.groupSortModesByTitle : {},
+    savedWorkspaces: Array.isArray(saved.savedWorkspaces) ? saved.savedWorkspaces : []
+  };
+}
+
+function sanitizeBackupPayload(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Backup file must be a JSON object.");
+  }
+  const srcSettings = raw.settings && typeof raw.settings === "object" ? raw.settings : raw;
+  const newTabMode = normalizeNewTabMode(srcSettings.newTabMode, srcSettings.autoGroupNewTabs, srcSettings.newTabPolicy);
+
+  const domainRules = [];
+  const seenRuleDomains = new Set();
+  for (const rule of Array.isArray(raw.domainRules) ? raw.domainRules : []) {
+    const domain = normalizedRuleDomain(rule?.domain);
+    const action = rule?.action === "exclude" ? "exclude" : rule?.action === "combine" ? "combine" : null;
+    if (!domain || !action || seenRuleDomains.has(domain)) continue;
+    seenRuleDomains.add(domain);
+    domainRules.push({ domain, action });
+  }
+
+  const customGroups = [];
+  const seenCustomNames = new Set();
+  for (const custom of Array.isArray(raw.customGroups) ? raw.customGroups : []) {
+    const name = String(custom?.name ?? "").trim().slice(0, 40);
+    const patterns = [...new Set(
+      (Array.isArray(custom?.patterns) ? custom.patterns : String(custom?.patterns ?? "").split(/[\n,]+/))
+        .map((item) => normalizedPattern(item))
+        .filter(Boolean)
+    )];
+    if (!name || !patterns.length || seenCustomNames.has(name.toLowerCase())) continue;
+    seenCustomNames.add(name.toLowerCase());
+    customGroups.push({
+      name,
+      color: GROUP_COLORS.includes(custom?.color) ? custom.color : "",
+      patterns
+    });
+  }
+
+  const domainColors = {};
+  if (raw.domainColors && typeof raw.domainColors === "object") {
+    for (const [domain, color] of Object.entries(raw.domainColors)) {
+      const clean = normalizedRuleDomain(domain);
+      if (clean && GROUP_COLORS.includes(color)) domainColors[clean] = color;
+    }
+  }
+
+  const groupSortModesByTitle = {};
+  if (raw.groupSortModesByTitle && typeof raw.groupSortModesByTitle === "object") {
+    for (const [title, mode] of Object.entries(raw.groupSortModesByTitle)) {
+      const cleanTitle = stripTabCountSuffix(title).trim();
+      if (cleanTitle) groupSortModesByTitle[cleanTitle] = normalizeSortMode(mode);
+    }
+  }
+
+  const savedWorkspaces = [];
+  for (const ws of Array.isArray(raw.savedWorkspaces) ? raw.savedWorkspaces : []) {
+    const name = String(ws?.name ?? "").trim().slice(0, 60);
+    const tabs = (Array.isArray(ws?.tabs) ? ws.tabs : [])
+      .filter((tab) => isHttpUrl(tab?.url))
+      .map((tab) => ({
+        url: tab.url,
+        pinned: Boolean(tab.pinned),
+        active: Boolean(tab.active),
+        groupKey: tab.groupKey === null || tab.groupKey === undefined ? null : String(tab.groupKey)
+      }));
+    if (!name || !tabs.length) continue;
+    const groups = (Array.isArray(ws?.groups) ? ws.groups : [])
+      .filter((group) => group?.key !== undefined && group?.key !== null)
+      .map((group, idx) => ({
+        key: String(group.key),
+        title: String(group.title ?? ""),
+        color: GROUP_COLORS.includes(group.color) ? group.color : "grey",
+        collapsed: Boolean(group.collapsed),
+        firstIndex: Number.isInteger(group.firstIndex) ? group.firstIndex : idx
+      }));
+    savedWorkspaces.push({
+      id: typeof ws.id === "string" && ws.id ? ws.id : `imported-${savedWorkspaces.length + 1}-${Date.now()}`,
+      name,
+      savedAt: Number(ws.savedAt) || Date.now(),
+      tabs,
+      groups,
+      skipped: 0
+    });
+  }
+
+  return {
+    newTabSettingsSchemaVersion: 3,
+    sortMode: normalizeSortMode(srcSettings.sortMode),
+    newTabMode,
+    autoGroupNewTabs: newTabMode === "auto-group",
+    minTabsPerGroup: normalizeMinTabsPerGroup(srcSettings.minTabsPerGroup),
+    autoUngroupBelowMin: Boolean(srcSettings.autoUngroupBelowMin),
+    regroupOnNavigation: Boolean(srcSettings.regroupOnNavigation),
+    combineSubdomainsByDefault: Boolean(srcSettings.combineSubdomainsByDefault),
+    autoColorGroups: Boolean(srcSettings.autoColorGroups),
+    titleStyle: normalizeTitleStyle(srcSettings.titleStyle),
+    showTabCount: Boolean(srcSettings.showTabCount),
+    groupOrderMode: normalizeGroupOrderMode(srcSettings.groupOrderMode),
+    ungroupedPosition: normalizeUngroupedPosition(srcSettings.ungroupedPosition),
+    autoCollapseInactive: Boolean(srcSettings.autoCollapseInactive),
+    keepAudibleGroupsExpanded: srcSettings.keepAudibleGroupsExpanded !== false,
+    domainRules,
+    customGroups,
+    domainColors,
+    groupSortModesByTitle,
+    savedWorkspaces
+  };
+}
+
 function compareGroupEntries(a, b, mode) {
   const normalized = normalizeGroupOrderMode(mode);
   const titleA = stripTabCountSuffix(a.title ?? "");
@@ -400,6 +544,7 @@ if (typeof module !== "undefined" && module.exports) {
     DEFAULT_UNGROUPED_POSITION,
     DUPLICATE_MATCH_MODES,
     DEFAULT_DUPLICATE_MATCH_MODE,
+    EXPORT_SCHEMA_VERSION,
     GROUP_COLORS,
     AUTO_GROUP_COLORS,
     domainFor,
@@ -423,6 +568,9 @@ if (typeof module !== "undefined" && module.exports) {
     normalizeUngroupedPosition,
     normalizeDuplicateMatchMode,
     duplicateKeyForUrl,
+    isHttpUrl,
+    buildBackupPayload,
+    sanitizeBackupPayload,
     compareGroupEntries,
     isTabEditLockError,
     withTabEditRetry,

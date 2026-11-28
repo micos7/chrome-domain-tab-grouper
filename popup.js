@@ -107,8 +107,15 @@ function renderWorkspaces(workspaces) {
     actions.className = "workspace-actions";
     const restore = document.createElement("button");
     restore.type = "button";
-    restore.textContent = "Restore";
-    restore.addEventListener("click", () => restoreWorkspace(workspace));
+    restore.textContent = "New win";
+    restore.title = "Restore workspace in a new window";
+    restore.addEventListener("click", () => restoreWorkspace(workspace, false));
+    const merge = document.createElement("button");
+    merge.type = "button";
+    merge.className = "secondary";
+    merge.textContent = "Merge";
+    merge.title = "Open workspace tabs and groups in the current window";
+    merge.addEventListener("click", () => restoreWorkspace(workspace, true));
     const update = document.createElement("button");
     update.type = "button";
     update.className = "secondary";
@@ -119,7 +126,7 @@ function renderWorkspaces(workspaces) {
     remove.className = "secondary";
     remove.textContent = "Delete";
     remove.addEventListener("click", () => deleteWorkspace(workspace));
-    actions.append(restore, update, remove);
+    actions.append(restore, merge, update, remove);
     item.append(heading, actions);
     workspaceList.append(item);
   }
@@ -170,11 +177,13 @@ async function deleteWorkspace(workspace) {
   }
 }
 
-async function restoreWorkspace(workspace) {
+async function restoreWorkspace(workspace, mergeIntoCurrent = false) {
   try {
-    const result = await chrome.runtime.sendMessage({ type: "restore-workspace", workspace });
+    const targetWindowId = mergeIntoCurrent ? await currentWindowId() : null;
+    const result = await chrome.runtime.sendMessage({ type: "restore-workspace", workspace, targetWindowId });
     if (result?.error) throw new Error(result.error);
-    status.textContent = `Restored “${workspace.name}” in a new window.${result.skipped ? ` Skipped ${result.skipped} unsupported tab${result.skipped === 1 ? "" : "s"}.` : ""}`;
+    const destination = mergeIntoCurrent ? "into the current window" : "in a new window";
+    status.textContent = `Restored “${workspace.name}” ${destination}.${result.skipped ? ` Skipped ${result.skipped} unsupported tab${result.skipped === 1 ? "" : "s"}.` : ""}`;
   } catch (error) {
     status.textContent = error instanceof Error ? error.message : "Could not restore workspace.";
   }
