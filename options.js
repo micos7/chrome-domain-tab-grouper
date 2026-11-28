@@ -1,6 +1,30 @@
 const ruleList = document.querySelector("#rule-list");
 const colorList = document.querySelector("#color-list");
+const customGroupList = document.querySelector("#custom-group-list");
 const statusMessage = document.querySelector("#status");
+
+const STARTER_PRESETS = {
+  google: {
+    name: "Google",
+    color: "blue",
+    patterns: ["mail.google.com", "docs.google.com", "drive.google.com", "calendar.google.com", "meet.google.com"]
+  },
+  dev: {
+    name: "Dev",
+    color: "purple",
+    patterns: ["github.com", "gitlab.com", "stackoverflow.com", "developer.mozilla.org", "localhost"]
+  },
+  social: {
+    name: "Social",
+    color: "pink",
+    patterns: ["reddit.com", "x.com", "twitter.com", "youtube.com", "linkedin.com"]
+  },
+  shopping: {
+    name: "Shopping",
+    color: "orange",
+    patterns: ["amazon.com", "ebay.com", "etsy.com"]
+  }
+};
 
 function cleanDomain(value) {
   const normalized = normalizedRuleDomain(value);
@@ -15,13 +39,18 @@ function cleanDomain(value) {
 async function readSettings() {
   return chrome.storage.local.get([
     "domainRules",
+    "customGroups",
     "domainColors",
     "newTabMode",
     "autoGroupNewTabs",
     "newTabPolicy",
     "minTabsPerGroup",
     "autoUngroupBelowMin",
-    "regroupOnNavigation"
+    "regroupOnNavigation",
+    "combineSubdomainsByDefault",
+    "autoColorGroups",
+    "titleStyle",
+    "showTabCount"
   ]);
 }
 
@@ -29,6 +58,10 @@ const newTabModeSelect = document.querySelector("#new-tab-mode");
 const minTabsSelect = document.querySelector("#min-tabs-per-group");
 const autoUngroupCheckbox = document.querySelector("#auto-ungroup-below-min");
 const regroupOnNavCheckbox = document.querySelector("#regroup-on-navigation");
+const combineSubdomainsCheckbox = document.querySelector("#combine-subdomains-default");
+const autoColorCheckbox = document.querySelector("#auto-color-groups");
+const titleStyleSelect = document.querySelector("#title-style");
+const showTabCountCheckbox = document.querySelector("#show-tab-count");
 
 async function loadNewTabSettings() {
   const settings = await readSettings();
@@ -36,6 +69,10 @@ async function loadNewTabSettings() {
   minTabsSelect.value = String(normalizeMinTabsPerGroup(settings.minTabsPerGroup));
   autoUngroupCheckbox.checked = Boolean(settings.autoUngroupBelowMin);
   regroupOnNavCheckbox.checked = Boolean(settings.regroupOnNavigation);
+  combineSubdomainsCheckbox.checked = Boolean(settings.combineSubdomainsByDefault);
+  autoColorCheckbox.checked = Boolean(settings.autoColorGroups);
+  titleStyleSelect.value = normalizeTitleStyle(settings.titleStyle);
+  showTabCountCheckbox.checked = Boolean(settings.showTabCount);
 }
 
 async function refreshGroups() {
@@ -59,6 +96,34 @@ async function render() {
   const settings = await readSettings();
   ruleList.replaceChildren();
   colorList.replaceChildren();
+  customGroupList.replaceChildren();
+
+  for (const custom of settings.customGroups ?? []) {
+    const row = document.createElement("li");
+    const description = document.createElement("span");
+    description.className = "color-item";
+    const swatch = document.createElement("span");
+    const color = GROUP_COLORS.includes(custom.color) ? custom.color : "grey";
+    swatch.className = `color-swatch swatch-${color}`;
+    swatch.setAttribute("aria-hidden", "true");
+    const textWrap = document.createElement("span");
+    const title = document.createElement("strong");
+    title.textContent = custom.name;
+    const patterns = document.createElement("span");
+    patterns.className = "rule-patterns";
+    patterns.textContent = ` — ${(custom.patterns ?? []).join(", ")}`;
+    textWrap.append(title, patterns);
+    description.append(swatch, textWrap);
+    row.append(description, addDeleteButton(custom.name, async () => {
+      const latest = await readSettings();
+      await chrome.storage.local.set({
+        customGroups: (latest.customGroups ?? []).filter((item) => item.name.toLowerCase() !== custom.name.toLowerCase())
+      });
+      await render();
+      statusMessage.textContent = `Removed custom group “${custom.name}”.`;
+    }));
+    customGroupList.append(row);
+  }
 
   for (const rule of settings.domainRules ?? []) {
     const row = document.createElement("li");
@@ -185,6 +250,73 @@ regroupOnNavCheckbox.addEventListener("change", async () => {
     ? "Tabs navigating to another domain will automatically move to the matching group."
     : "Same-tab navigation will keep tabs in their current group.";
 });
+
+combineSubdomainsCheckbox.addEventListener("change", async () => {
+  await chrome.storage.local.set({ combineSubdomainsByDefault: combineSubdomainsCheckbox.checked });
+  statusMessage.textContent = combineSubdomainsCheckbox.checked
+    ? "Subdomains will combine by base domain by default on future grouping."
+    : "Subdomains will group by full hostname unless a combine rule applies.";
+});
+
+autoColorCheckbox.addEventListener("change", async () => {
+  await chrome.storage.local.set({ autoColorGroups: autoColorCheckbox.checked });
+  await refreshGroups();
+  statusMessage.textContent = autoColorCheckbox.checked
+    ? "Automatic consistent group colors enabled and applied."
+    : "Groups without a custom color will default to grey.";
+});
+
+titleStyleSelect.addEventListener("change", async () => {
+  const titleStyle = normalizeTitleStyle(titleStyleSelect.value);
+  await chrome.storage.local.set({ titleStyle });
+  await refreshGroups();
+  statusMessage.textContent = "Group title format saved and applied.";
+});
+
+showTabCountCheckbox.addEventListener("change", async () => {
+  await chrome.storage.local.set({ showTabCount: showTabCountCheckbox.checked });
+  await refreshGroups();
+  statusMessage.textContent = showTabCountCheckbox.checked
+    ? "Tab counts enabled in extension-managed group titles."
+    : "Tab counts removed from extension-managed group titles.";
+});
+
+async function saveCustomGroup(name, patterns, color) {
+  const cleanName = String(name ?? "").trim();
+  const cleanPatterns = [...new Set(patterns.map((item) => normalizedPattern(item)).filter(Boolean))];
+  if (!cleanName || !cleanPatterns.length) {
+    statusMessage.textContent = "Enter a group name and at least one valid domain or URL pattern.";
+    return;
+  }
+  const settings = await readSettings();
+  const next = (settings.customGroups ?? []).filter((item) => item.name.toLowerCase() !== cleanName.toLowerCase());
+  next.push({
+    name: cleanName,
+    color: GROUP_COLORS.includes(color) ? color : "",
+    patterns: cleanPatterns
+  });
+  await chrome.storage.local.set({ customGroups: next });
+  await refreshGroups();
+  await render();
+  statusMessage.textContent = `Saved custom group “${cleanName}”. Click “Apply rules to open windows” to regroup open tabs.`;
+}
+
+document.querySelector("#custom-group-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const nameInput = document.querySelector("#custom-group-name");
+  const patternsInput = document.querySelector("#custom-group-patterns");
+  const colorSelect = document.querySelector("#custom-group-color");
+  await saveCustomGroup(nameInput.value, patternsInput.value.split(/[\n,]+/), colorSelect.value);
+  nameInput.value = "";
+  patternsInput.value = "";
+});
+
+for (const button of document.querySelectorAll(".preset-btn")) {
+  button.addEventListener("click", async () => {
+    const preset = STARTER_PRESETS[button.dataset.preset];
+    if (preset) await saveCustomGroup(preset.name, preset.patterns, preset.color);
+  });
+}
 
 loadNewTabSettings();
 render();

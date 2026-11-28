@@ -40,6 +40,62 @@
         <p class="help">Live navigation re-grouping only moves ungrouped tabs or tabs inside extension-managed groups (manually created groups are never touched).</p>
       </section>
       <section>
+        <h2>Appearance &amp; titles</h2>
+        <p>Customize default subdomain combining, automatic group colors, and how group names appear on the tab strip.</p>
+        <label class="checkbox-label">
+          <input id="combine-subdomains-default" type="checkbox">
+          Combine subdomains by base domain automatically (e.g. docs.example.co.uk → example.co.uk)
+        </label>
+        <label class="checkbox-label">
+          <input id="auto-color-groups" type="checkbox">
+          Automatically assign a consistent color to each group (custom colors below still take priority)
+        </label>
+        <label for="title-style">Group title format
+          <select id="title-style">
+            <option value="domain">Full domain (github.com)</option>
+            <option value="short">Short name (github)</option>
+            <option value="capitalized">Capitalized (Github)</option>
+          </select>
+        </label>
+        <label class="checkbox-label">
+          <input id="show-tab-count" type="checkbox">
+          Show tab count in extension-managed group titles (e.g. github.com (4))
+        </label>
+      </section>
+      <section>
+        <h2>Custom named groups</h2>
+        <p>Combine multiple domains, wildcards, or URL path prefixes (such as <code>github.com/my-org/*</code>) into one named group with a chosen color. Exclusions still take priority.</p>
+        <form id="custom-group-form">
+          <label>Group name <input id="custom-group-name" type="text" maxlength="40" placeholder="e.g. Work" required></label>
+          <label>Domains / URL patterns (comma-separated)
+            <input id="custom-group-patterns" type="text" placeholder="github.com, linear.app, figma.com" required>
+          </label>
+          <label>Color
+            <select id="custom-group-color">
+              <option value="">Auto / Grey</option>
+              <option value="grey">Grey</option>
+              <option value="blue">Blue</option>
+              <option value="red">Red</option>
+              <option value="yellow">Yellow</option>
+              <option value="green">Green</option>
+              <option value="pink">Pink</option>
+              <option value="purple">Purple</option>
+              <option value="cyan">Cyan</option>
+              <option value="orange">Orange</option>
+            </select>
+          </label>
+          <button type="submit">Save custom group</button>
+        </form>
+        <div class="preset-row" aria-label="Starter group presets">
+          <span>Starter presets:</span>
+          <button type="button" class="secondary preset-btn" data-preset="google">+ Google</button>
+          <button type="button" class="secondary preset-btn" data-preset="dev">+ Dev</button>
+          <button type="button" class="secondary preset-btn" data-preset="social">+ Social</button>
+          <button type="button" class="secondary preset-btn" data-preset="shopping">+ Shopping</button>
+        </div>
+        <ul id="custom-group-list"></ul>
+      </section>
+      <section>
         <h2>Domain rules</h2>
         <p>Rules match the entered domain and its subdomains. Combine rules place subdomains in the parent domain’s group. Exclusions take priority over combine rules.</p>
         <form id="rule-form">

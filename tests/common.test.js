@@ -2,9 +2,16 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   domainFor,
+  baseDomainFor,
   normalizedRuleDomain,
+  normalizedPattern,
   ruleMatches,
+  patternMatchScore,
   groupDomainFor,
+  stripTabCountSuffix,
+  formatGroupTitle,
+  deterministicGroupColor,
+  resolveGroupTarget,
   normalizeSortMode,
   normalizeNewTabMode,
   normalizeMinTabsPerGroup,
@@ -118,4 +125,65 @@ test("normalizeMinTabsPerGroup clamps values cleanly", () => {
   assert.equal(normalizeMinTabsPerGroup(0), 1);
   assert.equal(normalizeMinTabsPerGroup("3"), 3);
   assert.equal(normalizeMinTabsPerGroup(99), 10);
+});
+
+test("baseDomainFor handles multi-part public suffixes, localhost, and IPs", () => {
+  assert.equal(baseDomainFor("docs.bbc.co.uk"), "bbc.co.uk");
+  assert.equal(baseDomainFor("sub.my-app.github.io"), "my-app.github.io");
+  assert.equal(baseDomainFor("mail.google.com"), "google.com");
+  assert.equal(baseDomainFor("localhost"), "localhost");
+  assert.equal(baseDomainFor("127.0.0.1"), "127.0.0.1");
+});
+
+test("patternMatchScore prioritizes path prefixes over domain-only patterns", () => {
+  assert.equal(normalizedPattern("https://*.GitHub.com/My-Org/*"), "github.com/my-org");
+  const domainScore = patternMatchScore("https://github.com/my-org/repo", "github.com");
+  const pathScore = patternMatchScore("https://github.com/my-org/repo", "github.com/my-org/*");
+  assert.ok(pathScore > domainScore);
+  assert.equal(patternMatchScore("https://github.com/my-org-other/repo", "github.com/my-org/*"), -1);
+});
+
+test("resolveGroupTarget applies exclusions > custom groups > combine rules > base domain > title/color", () => {
+  const settings = {
+    domainRules: [
+      { domain: "secret.github.com", action: "exclude" },
+      { domain: "example.com", action: "combine" }
+    ],
+    customGroups: [
+      { name: "Dev", color: "purple", patterns: ["github.com", "stackoverflow.com"] },
+      { name: "Acme", color: "green", patterns: ["github.com/acme/*"] }
+    ],
+    domainColors: { "example.com": "orange" },
+    combineSubdomainsByDefault: true,
+    autoColorGroups: true,
+    titleStyle: "capitalized"
+  };
+
+  assert.equal(resolveGroupTarget({ url: "https://secret.github.com/keys" }, settings), null);
+
+  const acme = resolveGroupTarget({ url: "https://github.com/acme/web" }, settings);
+  assert.equal(acme.key, "Acme");
+  assert.equal(acme.baseTitle, "Acme");
+  assert.equal(acme.color, "green");
+
+  const dev = resolveGroupTarget({ url: "https://github.com/other/repo" }, settings);
+  assert.equal(dev.key, "Dev");
+  assert.equal(dev.color, "purple");
+
+  const example = resolveGroupTarget({ url: "https://docs.example.com/guide" }, settings);
+  assert.equal(example.key, "example.com");
+  assert.equal(example.baseTitle, "Example");
+  assert.equal(example.color, "orange");
+
+  const bbc = resolveGroupTarget({ url: "https://news.bbc.co.uk/world" }, settings);
+  assert.equal(bbc.key, "bbc.co.uk");
+  assert.equal(bbc.baseTitle, "Bbc");
+  assert.equal(bbc.color, deterministicGroupColor("bbc.co.uk"));
+});
+
+test("formatGroupTitle and stripTabCountSuffix round-trip tab counts cleanly", () => {
+  const titled = formatGroupTitle("github.com", { titleStyle: "short", tabCount: 4, showTabCount: true });
+  assert.equal(titled, "github (4)");
+  assert.equal(stripTabCountSuffix(titled), "github");
+  assert.equal(formatGroupTitle("My Work", { titleStyle: "short", isCustom: true, tabCount: 2, showTabCount: true }), "My Work (2)");
 });

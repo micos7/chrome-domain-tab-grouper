@@ -191,7 +191,7 @@ async function pruneStaleGroupMetadata() {
     chrome.storage.local.get(["groupSortModes", "managedDomains", "domainRules", "domainColors"])
   ]);
   const liveGroupIds = new Set(groups.map((group) => String(group.id)));
-  const liveGroupTitles = new Set(groups.map((group) => group.title).filter(Boolean));
+  const liveGroupTitles = new Set(groups.map((group) => stripTabCountSuffix(group.title)).filter(Boolean));
   const updates = {};
 
   const groupSortModes = saved.groupSortModes ?? {};
@@ -270,6 +270,7 @@ async function loadSettings() {
     "groupSortModes",
     "groupSortModesByTitle",
     "domainRules",
+    "customGroups",
     "domainColors",
     "managedDomains",
     "newTabMode",
@@ -277,7 +278,11 @@ async function loadSettings() {
     "newTabPolicy",
     "minTabsPerGroup",
     "autoUngroupBelowMin",
-    "regroupOnNavigation"
+    "regroupOnNavigation",
+    "combineSubdomainsByDefault",
+    "autoColorGroups",
+    "titleStyle",
+    "showTabCount"
   ]);
   const newTabMode = normalizeNewTabMode(saved.newTabMode, saved.autoGroupNewTabs, saved.newTabPolicy);
   return {
@@ -285,24 +290,38 @@ async function loadSettings() {
     groupSortModes: saved.groupSortModes ?? {},
     groupSortModesByTitle: saved.groupSortModesByTitle ?? {},
     domainRules: saved.domainRules ?? [],
+    customGroups: saved.customGroups ?? [],
     domainColors: saved.domainColors ?? {},
     managedDomains: saved.managedDomains ?? [],
     newTabMode,
     autoGroupNewTabs: newTabMode === "auto-group",
     minTabsPerGroup: normalizeMinTabsPerGroup(saved.minTabsPerGroup),
     autoUngroupBelowMin: Boolean(saved.autoUngroupBelowMin),
-    regroupOnNavigation: Boolean(saved.regroupOnNavigation)
+    regroupOnNavigation: Boolean(saved.regroupOnNavigation),
+    combineSubdomainsByDefault: Boolean(saved.combineSubdomainsByDefault),
+    autoColorGroups: Boolean(saved.autoColorGroups),
+    titleStyle: normalizeTitleStyle(saved.titleStyle),
+    showTabCount: Boolean(saved.showTabCount)
   };
 }
 
+function isManagedGroup(group, settings) {
+  if (!group?.title) return false;
+  const base = stripTabCountSuffix(group.title);
+  return settings.managedDomains.includes(base) || settings.managedDomains.includes(group.title);
+}
+
 function sortModeForGroup(group, settings) {
+  const groupBaseTitle = stripTabCountSuffix(group.title ?? "");
   const savedForId = settings.groupSortModes[group.id];
   const idMode = typeof savedForId === "string"
     ? savedForId
-    : savedForId?.title === (group.title ?? "") && savedForId?.color === group.color
+    : stripTabCountSuffix(savedForId?.title ?? "") === groupBaseTitle && savedForId?.color === group.color
       ? savedForId.mode
       : null;
-  const titleMode = group.title ? settings.groupSortModesByTitle[group.title] : null;
+  const titleMode = groupBaseTitle
+    ? (settings.groupSortModesByTitle[groupBaseTitle] ?? settings.groupSortModesByTitle[group.title])
+    : null;
   return normalizeSortMode(idMode ?? titleMode ?? settings.sortMode);
 }
 
@@ -361,9 +380,8 @@ async function processNewTab(tabId, createdFromTabId = undefined) {
     }
 
     const target = { ...tab, url };
-    const host = domainFor(target);
-    const key = host ? groupDomainFor(host, settings.domainRules) : null;
-    if (!key) {
+    const resolved = resolveGroupTarget(target, settings);
+    if (!resolved) {
       if (tab.groupId >= 0) await withTabEditRetry(() => chrome.tabs.ungroup([tabId]));
       await placeUngroupedTab({ ...tab, openerTabId: tab.openerTabId ?? createdFromTabId });
       return;
@@ -373,12 +391,14 @@ async function processNewTab(tabId, createdFromTabId = undefined) {
       // the right group. Regrouping the whole window would re-sort it under the
       // user, so just request a sort, which waits if they are in the group.
       const currentGroup = await chrome.tabGroups.get(tab.groupId).catch(() => null);
-      if (currentGroup?.title === key) {
+      const currentBase = stripTabCountSuffix(currentGroup?.title ?? "");
+      if (currentGroup && (currentBase === resolved.baseTitle || currentBase === resolved.key)) {
+        if (settings.showTabCount) await updateManagedGroupTitles(tab.windowId, settings);
         await requestAutomaticGroupSort(tab.groupId, tab.windowId, settings, currentGroup);
         return;
       }
     }
-    await groupTabsForDomain(tab.windowId, key, settings, { waitForMetadata: false, automatic: true });
+    await groupTabsForTarget(tab.windowId, resolved, settings, { waitForMetadata: false, automatic: true });
   } catch (error) {
     console.warn("Could not apply new-tab grouping policy", error);
   } finally {
@@ -415,20 +435,23 @@ async function recordTabActivated(tabId) {
   await chrome.storage.local.set({ tabOpenOrder: order, tabRecentOrder: recent, nextTabRecentOrder: next });
 }
 
-async function groupTabsForDomain(windowId, key, settings = null, { waitForMetadata = true, automatic = false, ignoreMinThreshold = false } = {}) {
+async function groupTabsForTarget(windowId, target, settings = null, { waitForMetadata = true, automatic = false, ignoreMinThreshold = false } = {}) {
   if (waitForMetadata) await metadataQueue;
   settings ??= await loadSettings();
   const tabs = await chrome.tabs.query({ windowId });
   const matchingTabs = tabs.filter((tab) => {
     if (tab.pinned || tab.id === undefined) return false;
-    const host = domainFor(tab);
-    return host && groupDomainFor(host, settings.domainRules) === key;
+    const resolved = resolveGroupTarget(tab, settings);
+    return resolved && resolved.key === target.key;
   });
   if (matchingTabs.length === 0) return null;
 
   const groups = await chrome.tabGroups.query({ windowId });
   const existingGroup = groups
-    .filter((group) => group.title === key)
+    .filter((group) => {
+      const base = stripTabCountSuffix(group.title);
+      return base === target.baseTitle || base === target.key;
+    })
     .sort((a, b) => a.id - b.id)[0];
 
   if (!ignoreMinThreshold && !existingGroup && matchingTabs.length < settings.minTabsPerGroup) {
@@ -439,33 +462,68 @@ async function groupTabsForDomain(windowId, key, settings = null, { waitForMetad
     ? await withTabEditRetry(() => chrome.tabs.group({ tabIds: matchingTabs.map((tab) => tab.id), groupId: existingGroup.id }))
     : await withTabEditRetry(() => chrome.tabs.group({ tabIds: matchingTabs.map((tab) => tab.id), createProperties: { windowId } }));
 
-  const color = settings.domainColors[key];
-  await withTabEditRetry(() => chrome.tabGroups.update(groupId, { title: key, color: GROUP_COLORS.includes(color) ? color : "grey" }));
+  const displayTitle = formatGroupTitle(target.key, {
+    titleStyle: settings.titleStyle,
+    isCustom: target.isCustom,
+    tabCount: matchingTabs.length,
+    showTabCount: settings.showTabCount
+  });
+  await withTabEditRetry(() => chrome.tabGroups.update(groupId, { title: displayTitle, color: target.color }));
 
   if (automatic) await requestAutomaticGroupSort(groupId, windowId, settings, null);
   else await sortGroup(groupId, settings);
 
   const savedManaged = await chrome.storage.local.get("managedDomains");
   const managedDomains = new Set(savedManaged.managedDomains ?? settings.managedDomains);
-  managedDomains.add(key);
+  managedDomains.add(target.key);
+  managedDomains.add(target.baseTitle);
   await chrome.storage.local.set({ managedDomains: [...managedDomains] });
   return groupId;
 }
 
-async function cleanupSmallGroups(windowId, settings = null) {
+async function updateManagedGroupTitles(windowId, settings = null) {
   settings ??= await loadSettings();
-  if (!settings.autoUngroupBelowMin || settings.minTabsPerGroup <= 1) return;
-  const managed = new Set(settings.managedDomains);
   const [groups, tabs] = await Promise.all([
     chrome.tabGroups.query({ windowId }),
     chrome.tabs.query({ windowId })
   ]);
   for (const group of groups) {
-    if (!managed.has(group.title)) continue;
-    const groupTabs = tabs.filter((tab) => tab.groupId === group.id && !tab.pinned && tab.id !== undefined);
-    if (groupTabs.length > 0 && groupTabs.length < settings.minTabsPerGroup) {
-      await withTabEditRetry(() => chrome.tabs.ungroup(groupTabs.map((tab) => tab.id)));
+    if (!isManagedGroup(group, settings)) continue;
+    const groupTabs = tabs.filter((tab) => tab.groupId === group.id && !tab.pinned);
+    if (!groupTabs.length) continue;
+    const sample = resolveGroupTarget(groupTabs[0], settings);
+    const baseKey = sample ? sample.key : stripTabCountSuffix(group.title);
+    const isCustom = sample ? sample.isCustom : false;
+    const nextTitle = formatGroupTitle(baseKey, {
+      titleStyle: settings.titleStyle,
+      isCustom,
+      tabCount: groupTabs.length,
+      showTabCount: settings.showTabCount
+    });
+    const nextColor = sample ? sample.color : resolveGroupColor(baseKey, stripTabCountSuffix(group.title), settings);
+    if (group.title !== nextTitle || group.color !== nextColor) {
+      await withTabEditRetry(() => chrome.tabGroups.update(group.id, { title: nextTitle, color: nextColor }));
     }
+  }
+}
+
+async function cleanupSmallGroups(windowId, settings = null) {
+  settings ??= await loadSettings();
+  const [groups, tabs] = await Promise.all([
+    chrome.tabGroups.query({ windowId }),
+    chrome.tabs.query({ windowId })
+  ]);
+  if (settings.autoUngroupBelowMin && settings.minTabsPerGroup > 1) {
+    for (const group of groups) {
+      if (!isManagedGroup(group, settings)) continue;
+      const groupTabs = tabs.filter((tab) => tab.groupId === group.id && !tab.pinned && tab.id !== undefined);
+      if (groupTabs.length > 0 && groupTabs.length < settings.minTabsPerGroup) {
+        await withTabEditRetry(() => chrome.tabs.ungroup(groupTabs.map((tab) => tab.id)));
+      }
+    }
+  }
+  if (settings.showTabCount) {
+    await updateManagedGroupTitles(windowId, settings);
   }
 }
 
@@ -489,17 +547,15 @@ async function handleSameTabNavigationRegroup(tabId) {
   const settings = await loadSettings();
   if (!settings.regroupOnNavigation) return;
 
-  const managed = new Set(settings.managedDomains);
   let currentGroup = null;
   if (tab.groupId >= 0) {
     currentGroup = await chrome.tabGroups.get(tab.groupId).catch(() => null);
     // Respect manually-created user groups that are not managed by the extension.
-    if (currentGroup && !managed.has(currentGroup.title)) return;
+    if (currentGroup && !isManagedGroup(currentGroup, settings)) return;
   }
 
-  const host = domainFor(tab);
-  const key = host ? groupDomainFor(host, settings.domainRules) : null;
-  if (!key) {
+  const resolved = resolveGroupTarget(tab, settings);
+  if (!resolved) {
     if (tab.groupId >= 0) {
       await withTabEditRetry(() => chrome.tabs.ungroup([tab.id]));
       await cleanupSmallGroups(tab.windowId, settings);
@@ -507,16 +563,20 @@ async function handleSameTabNavigationRegroup(tabId) {
     return;
   }
 
-  if (currentGroup?.title === key) return;
+  const currentBase = stripTabCountSuffix(currentGroup?.title ?? "");
+  if (currentGroup && (currentBase === resolved.baseTitle || currentBase === resolved.key)) return;
 
   const windowTabs = await chrome.tabs.query({ windowId: tab.windowId });
   const matchingTabs = windowTabs.filter((item) => {
     if (item.pinned || item.id === undefined) return false;
-    const itemHost = domainFor(item);
-    return itemHost && groupDomainFor(itemHost, settings.domainRules) === key;
+    const itemTarget = resolveGroupTarget(item, settings);
+    return itemTarget && itemTarget.key === resolved.key;
   });
   const groups = await chrome.tabGroups.query({ windowId: tab.windowId });
-  const existingTargetGroup = groups.find((group) => group.title === key);
+  const existingTargetGroup = groups.find((group) => {
+    const base = stripTabCountSuffix(group.title);
+    return base === resolved.baseTitle || base === resolved.key;
+  });
 
   if (!existingTargetGroup && matchingTabs.length < settings.minTabsPerGroup) {
     if (tab.groupId >= 0) {
@@ -526,29 +586,33 @@ async function handleSameTabNavigationRegroup(tabId) {
     return;
   }
 
-  await groupTabsForDomain(tab.windowId, key, settings, { waitForMetadata: false, automatic: true });
+  await groupTabsForTarget(tab.windowId, resolved, settings, { waitForMetadata: false, automatic: true });
   await cleanupSmallGroups(tab.windowId, settings);
 }
 
 async function groupWindow(windowId) {
   const settings = await loadSettings();
   const tabs = await chrome.tabs.query({ windowId });
-  const domainCounts = new Map();
+  const targetBuckets = new Map();
   const excludedTabIds = [];
 
   for (const tab of tabs) {
     if (tab.pinned || tab.id === undefined) continue;
     const host = domainFor(tab);
     if (!host) continue;
-    const key = groupDomainFor(host, settings.domainRules);
-    if (!key) excludedTabIds.push(tab.id);
-    else domainCounts.set(key, (domainCounts.get(key) ?? 0) + 1);
+    const resolved = resolveGroupTarget(tab, settings);
+    if (!resolved) {
+      excludedTabIds.push(tab.id);
+    } else {
+      const entry = targetBuckets.get(resolved.key) ?? { target: resolved, count: 0 };
+      entry.count += 1;
+      targetBuckets.set(resolved.key, entry);
+    }
   }
 
-  const managed = new Set(settings.managedDomains);
   const windowGroups = await chrome.tabGroups.query({ windowId });
   const managedGroupIds = new Set(windowGroups
-    .filter((group) => managed.has(group.title))
+    .filter((group) => isManagedGroup(group, settings))
     .map((group) => group.id));
 
   if (excludedTabIds.length) {
@@ -559,9 +623,9 @@ async function groupWindow(windowId) {
   }
 
   let groupedCount = 0;
-  for (const [key, count] of domainCounts) {
+  for (const { target, count } of targetBuckets.values()) {
     if (count < settings.minTabsPerGroup) continue;
-    const groupId = await groupTabsForDomain(windowId, key, settings);
+    const groupId = await groupTabsForTarget(windowId, target, settings);
     if (groupId !== null) groupedCount += 1;
   }
   await cleanupSmallGroups(windowId, settings);
@@ -583,14 +647,7 @@ async function refreshExistingGroups() {
   const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
   for (const win of windows) {
     if (win.id === undefined) continue;
-    const groups = await chrome.tabGroups.query({ windowId: win.id });
-    for (const group of groups) {
-      if (!settings.managedDomains.includes(group.title)) continue;
-      const color = settings.domainColors[group.title];
-      await withTabEditRetry(() => chrome.tabGroups.update(group.id, {
-        color: GROUP_COLORS.includes(color) ? color : "grey"
-      }));
-    }
+    await updateManagedGroupTitles(win.id, settings);
   }
 }
 
@@ -600,7 +657,7 @@ async function sortAllGroups() {
   for (const win of windows) {
     if (win.id === undefined) continue;
     const groups = await chrome.tabGroups.query({ windowId: win.id });
-    for (const group of groups.filter((item) => settings.managedDomains.includes(item.title))) {
+    for (const group of groups.filter((item) => isManagedGroup(item, settings))) {
       await sortGroup(group.id, settings, group);
     }
   }
@@ -905,11 +962,9 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (tab?.id === undefined || tab.windowId === undefined) return;
   if (info.menuItemId === MENU_ID) {
-    const host = domainFor(tab);
-    if (!host) return;
     const settings = await loadSettings();
-    const key = groupDomainFor(host, settings.domainRules);
-    if (key) await groupTabsForDomain(tab.windowId, key, settings, { ignoreMinThreshold: true });
+    const resolved = resolveGroupTarget(tab, settings);
+    if (resolved) await groupTabsForTarget(tab.windowId, resolved, settings, { ignoreMinThreshold: true });
     return;
   }
 
@@ -923,8 +978,9 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const saved = await chrome.storage.local.get(["groupSortModes", "groupSortModesByTitle"]);
   const groupSortModes = saved.groupSortModes ?? {};
   const groupSortModesByTitle = saved.groupSortModesByTitle ?? {};
-  groupSortModes[group.id] = { mode: sortMode, title: group.title ?? "", color: group.color };
-  if (group.title) groupSortModesByTitle[group.title] = sortMode;
+  const baseTitle = stripTabCountSuffix(group.title ?? "");
+  groupSortModes[group.id] = { mode: sortMode, title: baseTitle, color: group.color };
+  if (baseTitle) groupSortModesByTitle[baseTitle] = sortMode;
   await chrome.storage.local.set({ groupSortModes, groupSortModesByTitle });
 
   const settings = await loadSettings();
@@ -938,8 +994,8 @@ chrome.tabGroups.onUpdated.addListener((group) => {
     const groupSortModesByTitle = saved.groupSortModesByTitle ?? {};
     const preference = groupSortModes[group.id];
     if (!preference || typeof preference !== "object") return;
-    const nextTitle = group.title ?? "";
-    if (nextTitle && nextTitle !== preference.title) {
+    const nextTitle = stripTabCountSuffix(group.title ?? "");
+    if (nextTitle && nextTitle !== stripTabCountSuffix(preference.title)) {
       groupSortModesByTitle[nextTitle] = preference.mode;
     }
     groupSortModes[group.id] = { ...preference, title: nextTitle, color: group.color };

@@ -20,8 +20,24 @@ const SORT_MODE_ALIASES = {
 const NEW_TAB_MODES = ["auto-group", "keep-ungrouped", "off"];
 const DEFAULT_NEW_TAB_MODE = "auto-group";
 const DEFAULT_MIN_TABS_PER_GROUP = 1;
+const TITLE_STYLES = ["domain", "short", "capitalized"];
+const DEFAULT_TITLE_STYLE = "domain";
 const GROUP_COLORS = ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
+const AUTO_GROUP_COLORS = ["blue", "green", "purple", "orange", "cyan", "pink", "yellow", "red"];
 const TAB_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+const MULTI_PART_SUFFIXES = new Set([
+  "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk",
+  "com.au", "net.au", "org.au", "edu.au",
+  "co.jp", "ne.jp", "or.jp", "ac.jp",
+  "co.nz", "org.nz", "net.nz",
+  "com.br", "org.br", "net.br",
+  "com.mx", "com.ar", "com.co", "com.pe",
+  "co.in", "org.in", "net.in",
+  "co.kr", "or.kr",
+  "com.cn", "org.cn", "net.cn", "com.tw", "com.hk", "com.sg",
+  "co.za", "co.il", "com.tr", "com.pl", "com.ua",
+  "github.io", "gitlab.io", "pages.dev", "vercel.app", "netlify.app", "appspot.com", "herokuapp.com"
+]);
 
 function domainFor(tab) {
   if (!tab?.url) return null;
@@ -35,12 +51,66 @@ function domainFor(tab) {
   }
 }
 
+function isIpOrLocalhost(host) {
+  return host === "localhost" || /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":");
+}
+
+function baseDomainFor(host) {
+  const normalized = normalizedRuleDomain(host);
+  if (!normalized || isIpOrLocalhost(normalized)) return normalized;
+  const parts = normalized.split(".");
+  if (parts.length <= 2) return normalized;
+  const lastTwo = parts.slice(-2).join(".");
+  if (MULTI_PART_SUFFIXES.has(lastTwo) && parts.length >= 3) {
+    return parts.slice(-3).join(".");
+  }
+  return lastTwo;
+}
+
 function normalizedRuleDomain(value) {
   return String(value ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/$/, "").replace(/^www\./, "").replace(/\.$/, "");
 }
 
+function normalizedPattern(value) {
+  let raw = String(value ?? "").trim().toLowerCase();
+  if (!raw) return "";
+  raw = raw.replace(/^https?:\/\//, "").replace(/^\*\./, "").replace(/^www\./, "");
+  const slashIndex = raw.indexOf("/");
+  if (slashIndex < 0) return raw.replace(/\.$/, "");
+  const host = raw.slice(0, slashIndex).replace(/\.$/, "");
+  let path = raw.slice(slashIndex).replace(/\*+$/, "");
+  if (path.length > 1) path = path.replace(/\/+$/, "");
+  return host ? `${host}${path}` : "";
+}
+
 function ruleMatches(host, ruleDomain) {
   return host === ruleDomain || host.endsWith(`.${ruleDomain}`);
+}
+
+function patternMatchScore(tabUrl, pattern) {
+  const clean = normalizedPattern(pattern);
+  if (!clean) return -1;
+  let parsed;
+  try {
+    parsed = new URL(tabUrl);
+  } catch {
+    return -1;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return -1;
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, "").replace(/\.$/, "");
+  const slashIndex = clean.indexOf("/");
+  if (slashIndex < 0) {
+    return ruleMatches(host, clean) ? clean.length : -1;
+  }
+  const patHost = clean.slice(0, slashIndex);
+  const patPath = clean.slice(slashIndex);
+  if (!ruleMatches(host, patHost)) return -1;
+  const tabPath = parsed.pathname.toLowerCase();
+  if (patPath === "/" || tabPath === patPath || tabPath.startsWith(`${patPath}/`)) {
+    // Path-specific patterns outrank plain domain patterns.
+    return 1000 + clean.length;
+  }
+  return -1;
 }
 
 function groupDomainFor(host, rules = []) {
@@ -59,6 +129,110 @@ function groupDomainFor(host, rules = []) {
     .filter(Boolean)
     .sort((a, b) => b.length - a.length);
   return combineRules.find((domain) => ruleMatches(normalized, domain)) ?? normalized;
+}
+
+function stripTabCountSuffix(title) {
+  return String(title ?? "").replace(/\s\(\d+\)$/, "");
+}
+
+function normalizeTitleStyle(style) {
+  return TITLE_STYLES.includes(style) ? style : DEFAULT_TITLE_STYLE;
+}
+
+function formatGroupTitle(baseKey, { titleStyle = DEFAULT_TITLE_STYLE, isCustom = false, tabCount = null, showTabCount = false } = {}) {
+  let label = String(baseKey ?? "");
+  if (!isCustom && label) {
+    const style = normalizeTitleStyle(titleStyle);
+    if (style !== "domain" && !isIpOrLocalhost(label)) {
+      const parts = label.split(".");
+      if (parts.length >= 3 && MULTI_PART_SUFFIXES.has(parts.slice(-2).join("."))) {
+        label = parts.slice(0, -2).join(".");
+      } else if (parts.length >= 2) {
+        label = parts.slice(0, -1).join(".");
+      }
+      if (style === "capitalized" && label) {
+        label = label[0].toUpperCase() + label.slice(1);
+      }
+    }
+  }
+  if (showTabCount && Number.isInteger(tabCount) && tabCount > 0) {
+    return `${label} (${tabCount})`;
+  }
+  return label;
+}
+
+function deterministicGroupColor(key) {
+  let hash = 2166136261;
+  const text = String(key ?? "");
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return AUTO_GROUP_COLORS[(hash >>> 0) % AUTO_GROUP_COLORS.length];
+}
+
+function resolveGroupColor(key, baseTitle, settings = {}, customColor = null) {
+  const domainColors = settings.domainColors ?? {};
+  const explicit = domainColors[key] ?? domainColors[baseTitle];
+  if (GROUP_COLORS.includes(explicit)) return explicit;
+  if (GROUP_COLORS.includes(customColor)) return customColor;
+  if (settings.autoColorGroups) return deterministicGroupColor(key);
+  return "grey";
+}
+
+function resolveGroupTarget(tab, settings = {}) {
+  const host = domainFor(tab);
+  if (!host) return null;
+
+  const rules = settings.domainRules ?? [];
+  const exclusions = rules
+    .filter((rule) => rule.action === "exclude")
+    .map((rule) => normalizedRuleDomain(rule.domain))
+    .filter(Boolean);
+  if (exclusions.some((domain) => ruleMatches(host, domain))) return null;
+
+  const customGroups = settings.customGroups ?? [];
+  let bestCustom = null;
+  let bestScore = -1;
+  for (const custom of customGroups) {
+    const name = String(custom?.name ?? "").trim();
+    if (!name) continue;
+    const patterns = Array.isArray(custom.patterns)
+      ? custom.patterns
+      : String(custom.patterns ?? "").split(/[\n,]+/);
+    for (const pattern of patterns) {
+      const score = patternMatchScore(tab.url, pattern);
+      if (score > bestScore) {
+        bestScore = score;
+        bestCustom = custom;
+      }
+    }
+  }
+  if (bestCustom) {
+    const key = bestCustom.name.trim();
+    const baseTitle = formatGroupTitle(key, { titleStyle: settings.titleStyle, isCustom: true });
+    return {
+      key,
+      baseTitle,
+      color: resolveGroupColor(key, baseTitle, settings, bestCustom.color),
+      isCustom: true
+    };
+  }
+
+  const combineRules = rules
+    .filter((rule) => rule.action === "combine")
+    .map((rule) => normalizedRuleDomain(rule.domain))
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+  const combined = combineRules.find((domain) => ruleMatches(host, domain));
+  const key = combined ?? (settings.combineSubdomainsByDefault ? baseDomainFor(host) : host);
+  const baseTitle = formatGroupTitle(key, { titleStyle: settings.titleStyle, isCustom: false });
+  return {
+    key,
+    baseTitle,
+    color: resolveGroupColor(key, baseTitle, settings, null),
+    isCustom: false
+  };
 }
 
 function normalizeSortMode(sortMode) {
@@ -153,11 +327,24 @@ if (typeof module !== "undefined" && module.exports) {
     NEW_TAB_MODES,
     DEFAULT_NEW_TAB_MODE,
     DEFAULT_MIN_TABS_PER_GROUP,
+    TITLE_STYLES,
+    DEFAULT_TITLE_STYLE,
     GROUP_COLORS,
+    AUTO_GROUP_COLORS,
     domainFor,
+    isIpOrLocalhost,
+    baseDomainFor,
     normalizedRuleDomain,
+    normalizedPattern,
     ruleMatches,
+    patternMatchScore,
     groupDomainFor,
+    stripTabCountSuffix,
+    normalizeTitleStyle,
+    formatGroupTitle,
+    deterministicGroupColor,
+    resolveGroupColor,
+    resolveGroupTarget,
     normalizeSortMode,
     normalizeNewTabMode,
     normalizeMinTabsPerGroup,
