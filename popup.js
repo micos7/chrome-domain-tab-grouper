@@ -2,6 +2,9 @@ const status = document.querySelector("#status");
 const sortSelect = document.querySelector("#sort-mode");
 const duplicatePanel = document.querySelector("#duplicates");
 const duplicateList = document.querySelector("#duplicate-list");
+const duplicateScope = document.querySelector("#duplicate-scope");
+const duplicateMatchMode = document.querySelector("#duplicate-match-mode");
+const undoButton = document.querySelector("#undo-action");
 const workspaceList = document.querySelector("#workspace-list");
 const workspaceForm = document.querySelector("#workspace-form");
 const workspaceName = document.querySelector("#workspace-name");
@@ -184,26 +187,49 @@ async function setCollapsed(collapsed) {
   status.textContent = `${collapsed ? "Collapsed" : "Expanded"} ${groups.length} group${groups.length === 1 ? "" : "s"}.`;
 }
 
+async function refreshUndoState() {
+  try {
+    const windowId = await currentWindowId();
+    const state = await chrome.runtime.sendMessage({ type: "get-undo-state", windowId });
+    if (state?.available) {
+      undoButton.hidden = false;
+      undoButton.textContent = state.action === "ungroup" ? "Undo last ungroup" : "Undo last group";
+    } else {
+      undoButton.hidden = true;
+    }
+  } catch {
+    undoButton.hidden = true;
+  }
+}
+
 async function showDuplicateReview() {
   const windowId = await currentWindowId();
-  const tabs = await chrome.tabs.query({ windowId });
+  const scope = duplicateScope.value === "all" ? "all" : "current";
+  const matchMode = normalizeDuplicateMatchMode(duplicateMatchMode.value);
+  const tabs = scope === "all"
+    ? await chrome.tabs.query({})
+    : await chrome.tabs.query({ windowId });
   const metadata = await chrome.storage.local.get(["tabOpenOrder"]);
   const order = metadata.tabOpenOrder ?? {};
-  const byUrl = new Map();
+  const byKey = new Map();
 
   for (const tab of tabs) {
     if (!tab.url || tab.id === undefined) continue;
-    const copies = byUrl.get(tab.url) ?? [];
+    const key = duplicateKeyForUrl(tab.url, matchMode);
+    if (!key) continue;
+    const copies = byKey.get(key) ?? [];
     copies.push(tab);
-    byUrl.set(tab.url, copies);
+    byKey.set(key, copies);
   }
 
   duplicateList.replaceChildren();
   let duplicateCount = 0;
-  for (const [url, copies] of byUrl) {
+  for (const [, copies] of byKey) {
     if (copies.length < 2) continue;
     copies.sort((a, b) => compareTabs(a, b, "opened-newest", order));
-    const keeper = copies.find((tab) => tab.active) ?? copies[0];
+    const keeper = copies.find((tab) => tab.active && tab.windowId === windowId)
+      ?? copies.find((tab) => tab.active)
+      ?? copies[0];
 
     for (const tab of copies) {
       if (tab.id === undefined) continue;
@@ -216,9 +242,10 @@ async function showDuplicateReview() {
       checkbox.checked = tab.id !== keeper.id;
       const text = document.createElement("span");
       const title = document.createElement("strong");
-      title.textContent = tab.title || url;
+      title.textContent = tab.title || tab.url;
       const detail = document.createElement("small");
-      detail.textContent = tab.id === keeper.id ? "Keep by default" : url;
+      const windowPrefix = scope === "all" && tab.windowId !== windowId ? "Other window · " : "";
+      detail.textContent = tab.id === keeper.id ? `${windowPrefix}Keep by default` : `${windowPrefix}${tab.url}`;
       text.append(title, detail);
       row.append(checkbox, text);
       duplicateList.append(row);
@@ -228,7 +255,9 @@ async function showDuplicateReview() {
   duplicatePanel.hidden = false;
   if (!duplicateCount) {
     const empty = document.createElement("p");
-    empty.textContent = "No exact duplicate URLs found in this window.";
+    empty.textContent = scope === "all"
+      ? "No duplicate URLs found across open windows."
+      : "No duplicate URLs found in this window.";
     duplicateList.append(empty);
   }
   document.querySelector("#close-duplicates").disabled = duplicateCount === 0;
@@ -241,7 +270,8 @@ groupButton.addEventListener("click", async () => {
   status.textContent = "Grouping tabs…";
   try {
     const result = await chrome.runtime.sendMessage({ type: "group-window", windowId: await currentWindowId() });
-    status.textContent = result?.error ? result.error : `Grouped tabs into ${result.groups} domain groups.`;
+    status.textContent = result?.error ? result.error : `Grouped tabs into ${result.groups} domain group${result.groups === 1 ? "" : "s"}.`;
+    await refreshUndoState();
   } catch (error) {
     status.textContent = error instanceof Error ? error.message : "Could not group tabs.";
   } finally {
@@ -251,7 +281,49 @@ groupButton.addEventListener("click", async () => {
 
 document.querySelector("#collapse-groups").addEventListener("click", () => setCollapsed(true).catch((error) => status.textContent = error.message));
 document.querySelector("#expand-groups").addEventListener("click", () => setCollapsed(false).catch((error) => status.textContent = error.message));
+document.querySelector("#ungroup-tabs").addEventListener("click", async () => {
+  try {
+    const result = await chrome.runtime.sendMessage({ type: "ungroup-window", windowId: await currentWindowId() });
+    if (result?.error) throw new Error(result.error);
+    status.textContent = result.ungrouped
+      ? `Ungrouped ${result.ungrouped} tab${result.ungrouped === 1 ? "" : "s"}.`
+      : "No grouped tabs in this window.";
+    await refreshUndoState();
+  } catch (error) {
+    status.textContent = error instanceof Error ? error.message : "Could not ungroup tabs.";
+  }
+});
+document.querySelector("#sleep-tabs").addEventListener("click", async () => {
+  try {
+    const result = await chrome.runtime.sendMessage({ type: "sleep-inactive-tabs", windowId: await currentWindowId() });
+    if (result?.error) throw new Error(result.error);
+    status.textContent = result.slept
+      ? `Put ${result.slept} inactive tab${result.slept === 1 ? "" : "s"} to sleep to free memory.`
+      : "No eligible inactive tabs to sleep.";
+  } catch (error) {
+    status.textContent = error instanceof Error ? error.message : "Could not sleep inactive tabs.";
+  }
+});
+undoButton.addEventListener("click", async () => {
+  undoButton.disabled = true;
+  try {
+    const result = await chrome.runtime.sendMessage({ type: "undo-window-action", windowId: await currentWindowId() });
+    if (result?.error) throw new Error(result.error);
+    status.textContent = "Restored previous tab groups.";
+    await refreshUndoState();
+  } catch (error) {
+    status.textContent = error instanceof Error ? error.message : "Could not undo last action.";
+  } finally {
+    undoButton.disabled = false;
+  }
+});
 document.querySelector("#find-duplicates").addEventListener("click", () => showDuplicateReview().catch((error) => status.textContent = error.message));
+duplicateScope.addEventListener("change", () => {
+  if (!duplicatePanel.hidden) showDuplicateReview().catch((error) => status.textContent = error.message);
+});
+duplicateMatchMode.addEventListener("change", () => {
+  if (!duplicatePanel.hidden) showDuplicateReview().catch((error) => status.textContent = error.message);
+});
 document.querySelector("#open-options").addEventListener("click", () => chrome.runtime.openOptionsPage());
 
 workspaceForm.addEventListener("submit", async (event) => {
@@ -299,3 +371,4 @@ chrome.storage.local.get("sortMode").then(({ sortMode }) => {
 refreshWorkspaces().catch((error) => {
   status.textContent = error instanceof Error ? error.message : "Could not load saved workspaces.";
 });
+refreshUndoState();

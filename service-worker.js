@@ -598,7 +598,156 @@ async function handleSameTabNavigationRegroup(tabId) {
   await cleanupSmallGroups(tab.windowId, settings);
 }
 
-async function groupWindow(windowId) {
+async function saveUndoSnapshot(windowId, action) {
+  if (!chrome.storage.session) return;
+  try {
+    const [tabs, groups] = await Promise.all([
+      chrome.tabs.query({ windowId }),
+      chrome.tabGroups.query({ windowId })
+    ]);
+    const saved = await chrome.storage.session.get("undoSnapshots");
+    const undoSnapshots = saved.undoSnapshots ?? {};
+    undoSnapshots[windowId] = {
+      windowId,
+      action,
+      savedAt: Date.now(),
+      groups: groups.map((group) => ({
+        id: group.id,
+        title: group.title ?? "",
+        color: group.color ?? "grey",
+        collapsed: Boolean(group.collapsed)
+      })),
+      tabs: tabs
+        .filter((tab) => tab.id !== undefined)
+        .sort((a, b) => a.index - b.index)
+        .map((tab) => ({
+          id: tab.id,
+          index: tab.index,
+          pinned: Boolean(tab.pinned),
+          groupId: tab.groupId
+        }))
+    };
+    await chrome.storage.session.set({ undoSnapshots });
+  } catch (error) {
+    console.warn("Could not save undo snapshot", error);
+  }
+}
+
+async function getUndoSnapshot(windowId) {
+  if (!chrome.storage.session) return null;
+  try {
+    const saved = await chrome.storage.session.get("undoSnapshots");
+    return saved.undoSnapshots?.[windowId] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function undoLastWindowAction(windowId) {
+  const snapshot = await getUndoSnapshot(windowId);
+  if (!snapshot) throw new Error("Nothing to undo in this window.");
+
+  const currentTabs = await chrome.tabs.query({ windowId });
+  const liveById = new Map(currentTabs.filter((t) => t.id !== undefined).map((t) => [t.id, t]));
+  const groupedLiveIds = currentTabs
+    .filter((tab) => !tab.pinned && tab.groupId >= 0 && tab.id !== undefined)
+    .map((tab) => tab.id);
+  if (groupedLiveIds.length) {
+    await withTabEditRetry(() => chrome.tabs.ungroup(groupedLiveIds));
+  }
+
+  const groupMetaById = new Map((snapshot.groups ?? []).map((group) => [group.id, group]));
+  const tabsBySavedGroup = new Map();
+  for (const savedTab of snapshot.tabs ?? []) {
+    const live = liveById.get(savedTab.id);
+    if (!live || live.pinned) continue;
+    if (savedTab.groupId >= 0 && groupMetaById.has(savedTab.groupId)) {
+      const list = tabsBySavedGroup.get(savedTab.groupId) ?? [];
+      list.push(savedTab.id);
+      tabsBySavedGroup.set(savedTab.groupId, list);
+    }
+  }
+
+  const pinnedCount = currentTabs.filter((tab) => tab.pinned).length;
+  let targetIndex = pinnedCount;
+  for (const savedTab of snapshot.tabs ?? []) {
+    const live = liveById.get(savedTab.id);
+    if (!live || live.pinned) continue;
+    await withTabEditRetry(() => chrome.tabs.move(live.id, { windowId, index: targetIndex })).catch(() => {});
+    targetIndex += 1;
+  }
+
+  for (const savedGroup of snapshot.groups ?? []) {
+    const tabIds = tabsBySavedGroup.get(savedGroup.id) ?? [];
+    if (!tabIds.length) continue;
+    const newGroupId = await withTabEditRetry(() => chrome.tabs.group({ tabIds, createProperties: { windowId } }));
+    await withTabEditRetry(() => chrome.tabGroups.update(newGroupId, {
+      title: savedGroup.title,
+      color: GROUP_COLORS.includes(savedGroup.color) ? savedGroup.color : "grey",
+      collapsed: Boolean(savedGroup.collapsed)
+    }));
+  }
+
+  if (chrome.storage.session) {
+    const saved = await chrome.storage.session.get("undoSnapshots");
+    const undoSnapshots = saved.undoSnapshots ?? {};
+    delete undoSnapshots[windowId];
+    await chrome.storage.session.set({ undoSnapshots });
+  }
+  return { action: snapshot.action };
+}
+
+async function ungroupWindow(windowId, { recordUndo = true } = {}) {
+  const tabs = await chrome.tabs.query({ windowId });
+  const groupedIds = tabs
+    .filter((tab) => !tab.pinned && tab.groupId >= 0 && tab.id !== undefined)
+    .map((tab) => tab.id);
+  if (!groupedIds.length) return { ungrouped: 0 };
+  if (recordUndo) await saveUndoSnapshot(windowId, "ungroup");
+  await withTabEditRetry(() => chrome.tabs.ungroup(groupedIds));
+  return { ungrouped: groupedIds.length };
+}
+
+async function toggleCollapseWindow(windowId) {
+  const groups = await chrome.tabGroups.query({ windowId });
+  if (!groups.length) return { count: 0, collapsed: false };
+  const shouldCollapse = groups.some((group) => !group.collapsed);
+  await Promise.all(groups.map((group) =>
+    withTabEditRetry(() => chrome.tabGroups.update(group.id, { collapsed: shouldCollapse }))
+  ));
+  return { count: groups.length, collapsed: shouldCollapse };
+}
+
+async function sleepInactiveTabs(windowId) {
+  const [tabs, groups] = await Promise.all([
+    chrome.tabs.query({ windowId }),
+    chrome.tabGroups.query({ windowId })
+  ]);
+  const activeTab = tabs.find((tab) => tab.active);
+  const activeGroupId = activeTab?.groupId ?? -1;
+  const collapsedGroupIds = new Set(groups.filter((g) => g.collapsed).map((g) => g.id));
+
+  const candidates = tabs.filter((tab) => {
+    if (tab.id === undefined || tab.active || tab.pinned || tab.audible || tab.discarded) return false;
+    if (tab.autoDiscardable === false) return false;
+    if (activeGroupId >= 0 && tab.groupId === activeGroupId && !collapsedGroupIds.has(tab.groupId)) return false;
+    return true;
+  });
+
+  let slept = 0;
+  for (const tab of candidates) {
+    try {
+      const discarded = await chrome.tabs.discard(tab.id);
+      if (discarded) slept += 1;
+    } catch {
+      // Some browser-internal or protected tabs cannot be discarded; skip cleanly.
+    }
+  }
+  return { slept };
+}
+
+async function groupWindow(windowId, { recordUndo = true } = {}) {
+  if (recordUndo) await saveUndoSnapshot(windowId, "group");
   const settings = await loadSettings();
   const tabs = await chrome.tabs.query({ windowId });
   const targetBuckets = new Map();
@@ -1095,14 +1244,34 @@ chrome.tabGroups.onUpdated.addListener((group) => {
 });
 
 chrome.commands.onCommand.addListener(async (command) => {
-  if (command !== "group-window") return;
   const win = await chrome.windows.getCurrent();
-  if (win.id !== undefined) await groupWindow(win.id);
+  if (win.id === undefined) return;
+  if (command === "group-window") await groupWindow(win.id);
+  else if (command === "toggle-collapse-window") await toggleCollapseWindow(win.id);
+  else if (command === "ungroup-window") await ungroupWindow(win.id);
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === "group-window") {
     groupWindow(message.windowId).then((groups) => sendResponse({ groups })).catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "ungroup-window") {
+    ungroupWindow(message.windowId).then((result) => sendResponse(result)).catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "get-undo-state") {
+    getUndoSnapshot(message.windowId)
+      .then((snapshot) => sendResponse({ available: Boolean(snapshot), action: snapshot?.action ?? null }))
+      .catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "undo-window-action") {
+    undoLastWindowAction(message.windowId).then((result) => sendResponse(result)).catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "sleep-inactive-tabs") {
+    sleepInactiveTabs(message.windowId).then((result) => sendResponse(result)).catch((error) => sendResponse({ error: error.message }));
     return true;
   }
   if (message?.type === "apply-rules-all-windows") {

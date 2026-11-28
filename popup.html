@@ -26,6 +26,11 @@
         <button id="collapse-groups" class="secondary" type="button">Collapse all</button>
         <button id="expand-groups" class="secondary" type="button">Expand all</button>
       </div>
+      <div class="button-row">
+        <button id="ungroup-tabs" class="secondary" type="button">Ungroup all</button>
+        <button id="sleep-tabs" class="secondary" type="button" title="Discard inactive tabs outside the active group to save RAM">Sleep inactive</button>
+      </div>
+      <button id="undo-action" class="secondary full-width" type="button" hidden>Undo last action</button>
       <button id="find-duplicates" class="secondary full-width" type="button">Review duplicate tabs</button>
       <section id="workspaces" aria-label="Saved workspaces">
         <h2>Saved workspaces</h2>
@@ -41,6 +46,17 @@
       </section>
       <section id="duplicates" hidden aria-label="Duplicate tabs">
         <h2>Choose tabs to close</h2>
+        <div class="duplicate-controls">
+          <select id="duplicate-scope" aria-label="Duplicate scan scope">
+            <option value="current">Current window</option>
+            <option value="all">All windows</option>
+          </select>
+          <select id="duplicate-match-mode" aria-label="Duplicate URL matching">
+            <option value="exact">Exact URL</option>
+            <option value="ignore-hash">Ignore #fragment</option>
+            <option value="ignore-tracking">Ignore tracking params</option>
+          </select>
+        </div>
         <p>Active or newest copies are unchecked by default.</p>
         <div id="duplicate-list"></div>
         <button id="close-duplicates" type="button">Close selected</button>

@@ -26,6 +26,12 @@ const GROUP_ORDER_MODES = ["manual", "alpha-asc", "alpha-desc", "size-desc", "re
 const DEFAULT_GROUP_ORDER_MODE = "manual";
 const UNGROUPED_POSITIONS = ["keep", "end", "start"];
 const DEFAULT_UNGROUPED_POSITION = "keep";
+const DUPLICATE_MATCH_MODES = ["exact", "ignore-hash", "ignore-tracking"];
+const DEFAULT_DUPLICATE_MATCH_MODE = "exact";
+const TRACKING_QUERY_PARAMS = new Set([
+  "fbclid", "gclid", "dclid", "msclkid", "mc_cid", "mc_eid",
+  "igshid", "_hsenc", "_hsmi", "ref", "ref_src", "si", "spm"
+]);
 const GROUP_COLORS = ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
 const AUTO_GROUP_COLORS = ["blue", "green", "purple", "orange", "cyan", "pink", "yellow", "red"];
 const TAB_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
@@ -265,6 +271,34 @@ function normalizeUngroupedPosition(position) {
   return UNGROUPED_POSITIONS.includes(position) ? position : DEFAULT_UNGROUPED_POSITION;
 }
 
+function normalizeDuplicateMatchMode(mode) {
+  return DUPLICATE_MATCH_MODES.includes(mode) ? mode : DEFAULT_DUPLICATE_MATCH_MODE;
+}
+
+function duplicateKeyForUrl(rawUrl, matchMode = DEFAULT_DUPLICATE_MATCH_MODE) {
+  if (!rawUrl) return "";
+  const mode = normalizeDuplicateMatchMode(matchMode);
+  if (mode === "exact") return rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.hash = "";
+    if (mode === "ignore-tracking" && (parsed.protocol === "http:" || parsed.protocol === "https:")) {
+      const kept = [];
+      for (const [key, value] of parsed.searchParams.entries()) {
+        const lower = key.toLowerCase();
+        if (lower.startsWith("utm_") || TRACKING_QUERY_PARAMS.has(lower)) continue;
+        kept.push([key, value]);
+      }
+      kept.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+      parsed.search = "";
+      for (const [key, value] of kept) parsed.searchParams.append(key, value);
+    }
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
 function compareGroupEntries(a, b, mode) {
   const normalized = normalizeGroupOrderMode(mode);
   const titleA = stripTabCountSuffix(a.title ?? "");
@@ -364,6 +398,8 @@ if (typeof module !== "undefined" && module.exports) {
     DEFAULT_GROUP_ORDER_MODE,
     UNGROUPED_POSITIONS,
     DEFAULT_UNGROUPED_POSITION,
+    DUPLICATE_MATCH_MODES,
+    DEFAULT_DUPLICATE_MATCH_MODE,
     GROUP_COLORS,
     AUTO_GROUP_COLORS,
     domainFor,
@@ -385,6 +421,8 @@ if (typeof module !== "undefined" && module.exports) {
     normalizeMinTabsPerGroup,
     normalizeGroupOrderMode,
     normalizeUngroupedPosition,
+    normalizeDuplicateMatchMode,
+    duplicateKeyForUrl,
     compareGroupEntries,
     isTabEditLockError,
     withTabEditRetry,

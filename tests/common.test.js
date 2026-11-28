@@ -17,6 +17,7 @@ const {
   normalizeMinTabsPerGroup,
   normalizeGroupOrderMode,
   normalizeUngroupedPosition,
+  duplicateKeyForUrl,
   compareGroupEntries,
   isTabEditLockError,
   withTabEditRetry,
@@ -203,4 +204,16 @@ test("compareGroupEntries orders groups by name, size, and recency", () => {
   assert.deepEqual([...groups].sort((a, b) => compareGroupEntries(a, b, "alpha-desc")).map((g) => g.id), [1, 3, 2]);
   assert.deepEqual([...groups].sort((a, b) => compareGroupEntries(a, b, "size-desc")).map((g) => g.id), [2, 1, 3]);
   assert.deepEqual([...groups].sort((a, b) => compareGroupEntries(a, b, "recent-desc")).map((g) => g.id), [3, 1, 2]);
+});
+
+test("duplicateKeyForUrl handles exact, ignore-hash, and ignore-tracking modes", () => {
+  const a = "https://example.com/article?b=2&utm_source=x&a=1#section1";
+  const b = "https://example.com/article?a=1&b=2&fbclid=abc#section2";
+  assert.notEqual(duplicateKeyForUrl(a, "exact"), duplicateKeyForUrl(b, "exact"));
+  assert.equal(
+    duplicateKeyForUrl("https://example.com/p#a", "ignore-hash"),
+    duplicateKeyForUrl("https://example.com/p#b", "ignore-hash")
+  );
+  assert.equal(duplicateKeyForUrl(a, "ignore-tracking"), duplicateKeyForUrl(b, "ignore-tracking"));
+  assert.equal(duplicateKeyForUrl("chrome://extensions/#tab", "ignore-hash"), "chrome://extensions/");
 });

@@ -105,6 +105,8 @@ button.secondary:hover { background: var(--secondary-hover); }
 .workspace-actions { display: flex; gap: 6px; margin-top: 6px; }
 .workspace-actions button { flex: 1; padding: 6px 7px; font-size: 12px; }
 #duplicates p, #status { color: var(--muted); font-size: 12px; }
+.duplicate-controls { display: flex; gap: 6px; margin: 6px 0; }
+.duplicate-controls select { margin-bottom: 0; padding: 6px; font-size: 12px; flex: 1; }
 #duplicate-list { max-height: 260px; overflow: auto; margin: 8px 0; }
 .duplicate-item { display: flex; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--divider); }
 .duplicate-item input { margin-top: 3px; }

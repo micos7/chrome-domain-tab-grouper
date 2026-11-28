@@ -21,6 +21,20 @@
         "mac": "Alt+Shift+G"
       },
       "description": "Group tabs in the current window by domain"
+    },
+    "toggle-collapse-window": {
+      "suggested_key": {
+        "default": "Alt+Shift+C",
+        "mac": "Alt+Shift+C"
+      },
+      "description": "Collapse or expand all tab groups in the current window"
+    },
+    "ungroup-window": {
+      "suggested_key": {
+        "default": "Alt+Shift+U",
+        "mac": "Alt+Shift+U"
+      },
+      "description": "Ungroup all tabs in the current window"
     }
   },
   "action": {
