@@ -28,7 +28,8 @@ const STARTER_PRESETS = {
 
 function cleanDomain(value) {
   const normalized = normalizedRuleDomain(value);
-  if (!normalized || /[\/?#:@]/.test(normalized)) return "";
+  if (!isValidRuleHost(normalized)) return "";
+  if (normalized === "localhost" || /^\d{1,3}(\.\d{1,3}){3}$/.test(normalized)) return normalized;
   try {
     return new URL(`https://${normalized}`).hostname.toLowerCase().replace(/^www\./, "");
   } catch {
@@ -47,6 +48,7 @@ async function readSettings() {
     "minTabsPerGroup",
     "autoUngroupBelowMin",
     "regroupOnNavigation",
+    "protectManualGroups",
     "combineSubdomainsByDefault",
     "autoColorGroups",
     "titleStyle",
@@ -62,6 +64,7 @@ const newTabModeSelect = document.querySelector("#new-tab-mode");
 const minTabsSelect = document.querySelector("#min-tabs-per-group");
 const autoUngroupCheckbox = document.querySelector("#auto-ungroup-below-min");
 const regroupOnNavCheckbox = document.querySelector("#regroup-on-navigation");
+const protectManualGroupsCheckbox = document.querySelector("#protect-manual-groups");
 const combineSubdomainsCheckbox = document.querySelector("#combine-subdomains-default");
 const autoColorCheckbox = document.querySelector("#auto-color-groups");
 const titleStyleSelect = document.querySelector("#title-style");
@@ -77,6 +80,7 @@ async function loadNewTabSettings() {
   minTabsSelect.value = String(normalizeMinTabsPerGroup(settings.minTabsPerGroup));
   autoUngroupCheckbox.checked = Boolean(settings.autoUngroupBelowMin);
   regroupOnNavCheckbox.checked = Boolean(settings.regroupOnNavigation);
+  protectManualGroupsCheckbox.checked = settings.protectManualGroups !== false;
   combineSubdomainsCheckbox.checked = Boolean(settings.combineSubdomainsByDefault);
   autoColorCheckbox.checked = Boolean(settings.autoColorGroups);
   titleStyleSelect.value = normalizeTitleStyle(settings.titleStyle);
@@ -126,14 +130,29 @@ async function render() {
     patterns.textContent = ` — ${(custom.patterns ?? []).join(", ")}`;
     textWrap.append(title, patterns);
     description.append(swatch, textWrap);
-    row.append(description, addDeleteButton(custom.name, async () => {
+    const actions = document.createElement("span");
+    actions.className = "item-actions";
+    const editButton = document.createElement("button");
+    editButton.type = "button";
+    editButton.textContent = "Edit";
+    editButton.setAttribute("aria-label", `Edit ${custom.name}`);
+    editButton.addEventListener("click", () => {
+      document.querySelector("#custom-group-name").value = custom.name;
+      document.querySelector("#custom-group-patterns").value = (custom.patterns ?? []).join(", ");
+      document.querySelector("#custom-group-color").value = GROUP_COLORS.includes(custom.color) ? custom.color : "";
+      document.querySelector("#custom-group-name").focus();
+      statusMessage.textContent = `Editing custom group “${custom.name}”. Save to update.`;
+    });
+    actions.append(editButton, addDeleteButton(custom.name, async () => {
       const latest = await readSettings();
       await chrome.storage.local.set({
         customGroups: (latest.customGroups ?? []).filter((item) => item.name.toLowerCase() !== custom.name.toLowerCase())
       });
+      await refreshGroups();
       await render();
       statusMessage.textContent = `Removed custom group “${custom.name}”.`;
     }));
+    row.append(description, actions);
     customGroupList.append(row);
   }
 
@@ -176,8 +195,8 @@ document.querySelector("#rule-form").addEventListener("submit", async (event) =>
   event.preventDefault();
   const domain = cleanDomain(document.querySelector("#rule-domain").value);
   const action = document.querySelector("#rule-action").value;
-  if (!domain || !domain.includes(".")) {
-    statusMessage.textContent = "Enter a valid domain such as example.com.";
+  if (!domain) {
+    statusMessage.textContent = "Enter a valid domain, IP address, or localhost.";
     return;
   }
 
@@ -210,8 +229,8 @@ document.querySelector("#color-form").addEventListener("submit", async (event) =
   event.preventDefault();
   const domain = cleanDomain(document.querySelector("#color-domain").value);
   const color = document.querySelector("#group-color").value;
-  if (!domain || !domain.includes(".")) {
-    statusMessage.textContent = "Enter a valid group domain such as example.com.";
+  if (!domain) {
+    statusMessage.textContent = "Enter a valid group domain, IP address, or localhost.";
     return;
   }
 
@@ -261,6 +280,13 @@ regroupOnNavCheckbox.addEventListener("change", async () => {
   statusMessage.textContent = regroupOnNavCheckbox.checked
     ? "Tabs navigating to another domain will automatically move to the matching group."
     : "Same-tab navigation will keep tabs in their current group.";
+});
+
+protectManualGroupsCheckbox.addEventListener("change", async () => {
+  await chrome.storage.local.set({ protectManualGroups: protectManualGroupsCheckbox.checked });
+  statusMessage.textContent = protectManualGroupsCheckbox.checked
+    ? "Manually created tab groups will be left untouched when grouping."
+    : "Manual Group tabs by domain may move tabs out of manually created groups.";
 });
 
 combineSubdomainsCheckbox.addEventListener("change", async () => {

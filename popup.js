@@ -9,15 +9,6 @@ const workspaceList = document.querySelector("#workspace-list");
 const workspaceForm = document.querySelector("#workspace-form");
 const workspaceName = document.querySelector("#workspace-name");
 
-function isRestorableUrl(value) {
-  try {
-    const url = new URL(value);
-    return url.protocol === "http:" || url.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
 async function currentWindowId() {
   const current = await chrome.windows.getCurrent();
   if (current.id === undefined) throw new Error("Could not find the current window.");
@@ -37,7 +28,7 @@ async function captureCurrentWorkspace(name) {
   ]);
   const groupById = new Map(groups.map((group) => [group.id, group]));
   const supportedTabs = tabs
-    .filter((tab) => isRestorableUrl(tab.url || tab.pendingUrl))
+    .filter((tab) => isHttpUrl(tab.url || tab.pendingUrl))
     .sort((a, b) => a.index - b.index);
 
   if (!supportedTabs.length) {
@@ -236,9 +227,7 @@ async function showDuplicateReview() {
   for (const [, copies] of byKey) {
     if (copies.length < 2) continue;
     copies.sort((a, b) => compareTabs(a, b, "opened-newest", order));
-    const keeper = copies.find((tab) => tab.active && tab.windowId === windowId)
-      ?? copies.find((tab) => tab.active)
-      ?? copies[0];
+    const keeper = selectDuplicateKeeper(copies, windowId, order);
 
     for (const tab of copies) {
       if (tab.id === undefined) continue;
@@ -253,8 +242,11 @@ async function showDuplicateReview() {
       const title = document.createElement("strong");
       title.textContent = tab.title || tab.url;
       const detail = document.createElement("small");
-      const windowPrefix = scope === "all" && tab.windowId !== windowId ? "Other window · " : "";
-      detail.textContent = tab.id === keeper.id ? `${windowPrefix}Keep by default` : `${windowPrefix}${tab.url}`;
+      const prefixes = [];
+      if (scope === "all" && tab.windowId !== windowId) prefixes.push("Other window");
+      if (tab.pinned) prefixes.push("Pinned");
+      const prefix = prefixes.length ? `${prefixes.join(" · ")} · ` : "";
+      detail.textContent = tab.id === keeper.id ? `${prefix}Keep by default` : `${prefix}${tab.url}`;
       text.append(title, detail);
       row.append(checkbox, text);
       duplicateList.append(row);
@@ -360,9 +352,17 @@ document.querySelector("#close-duplicates").addEventListener("click", async () =
     status.textContent = "No duplicate tabs selected.";
     return;
   }
-  await chrome.tabs.remove(ids);
+  const openTabs = await chrome.tabs.query({});
+  const openIds = new Set(openTabs.map((tab) => tab.id));
+  const closable = ids.filter((id) => openIds.has(id));
+  if (!closable.length) {
+    duplicatePanel.hidden = true;
+    status.textContent = "Selected duplicate tabs were already closed.";
+    return;
+  }
+  await chrome.tabs.remove(closable);
   duplicatePanel.hidden = true;
-  status.textContent = `Closed ${ids.length} selected duplicate tab${ids.length === 1 ? "" : "s"}.`;
+  status.textContent = `Closed ${closable.length} selected duplicate tab${closable.length === 1 ? "" : "s"}.`;
 });
 
 sortSelect.addEventListener("change", async () => {
@@ -373,11 +373,17 @@ sortSelect.addEventListener("change", async () => {
     : "Default sort preference saved and applied to groups without a custom order.";
 });
 
-chrome.storage.local.get("sortMode").then(({ sortMode }) => {
-  sortSelect.value = normalizeSortMode(sortMode);
-});
-
-refreshWorkspaces().catch((error) => {
-  status.textContent = error instanceof Error ? error.message : "Could not load saved workspaces.";
-});
-refreshUndoState();
+(async () => {
+  try {
+    const { sortMode } = await chrome.storage.local.get("sortMode");
+    sortSelect.value = normalizeSortMode(sortMode);
+  } catch (error) {
+    console.warn("Could not load sort mode", error);
+  }
+  try {
+    await refreshWorkspaces();
+  } catch (error) {
+    status.textContent = error instanceof Error ? error.message : "Could not load saved workspaces.";
+  }
+  await refreshUndoState();
+})();

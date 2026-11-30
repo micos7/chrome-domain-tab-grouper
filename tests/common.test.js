@@ -2,6 +2,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   domainFor,
+  isValidRuleHost,
+  isNewTabUrl,
   baseDomainFor,
   normalizedRuleDomain,
   normalizedPattern,
@@ -11,6 +13,7 @@ const {
   stripTabCountSuffix,
   formatGroupTitle,
   deterministicGroupColor,
+  resolveGroupColor,
   resolveGroupTarget,
   normalizeSortMode,
   normalizeNewTabMode,
@@ -18,6 +21,7 @@ const {
   normalizeGroupOrderMode,
   normalizeUngroupedPosition,
   duplicateKeyForUrl,
+  selectDuplicateKeeper,
   buildBackupPayload,
   sanitizeBackupPayload,
   compareGroupEntries,
@@ -251,4 +255,48 @@ test("buildBackupPayload and sanitizeBackupPayload round-trip valid data and str
   assert.equal(clean.savedWorkspaces[0].tabs.length, 1);
   assert.equal(clean.savedWorkspaces[0].groups[0].color, "grey");
   assert.throws(() => sanitizeBackupPayload(null), /JSON object/);
+});
+
+test("resolveGroupColor preserves manual existing color when autoColorGroups is off", () => {
+  assert.equal(resolveGroupColor("github.com", "github.com", { autoColorGroups: false }, null, "blue"), "blue");
+  assert.equal(resolveGroupColor("github.com", "github.com", { autoColorGroups: false, domainColors: { "github.com": "red" } }, null, "blue"), "red");
+  assert.equal(resolveGroupColor("github.com", "github.com", { autoColorGroups: true }, null, "blue"), deterministicGroupColor("github.com"));
+  assert.equal(resolveGroupColor("github.com", "github.com", { autoColorGroups: false }, null, null), "grey");
+});
+
+test("isValidRuleHost accepts domains, localhost, and IPv4 while rejecting invalid inputs", () => {
+  assert.equal(isValidRuleHost("example.com"), true);
+  assert.equal(isValidRuleHost("localhost"), true);
+  assert.equal(isValidRuleHost("127.0.0.1"), true);
+  assert.equal(isValidRuleHost("notadomain"), false);
+  assert.equal(isValidRuleHost("example.com/path"), false);
+});
+
+test("isNewTabUrl detects Chromium new tab URLs and about:blank", () => {
+  assert.equal(isNewTabUrl("chrome://newtab/"), true);
+  assert.equal(isNewTabUrl("chrome://new-tab-page/"), true);
+  assert.equal(isNewTabUrl("edge://newtab/"), true);
+  assert.equal(isNewTabUrl("about:blank"), true);
+  assert.equal(isNewTabUrl("https://example.com"), false);
+});
+
+test("selectDuplicateKeeper prioritizes active current window, then pinned tabs, then newest", () => {
+  const order = { 1: 1, 2: 2, 3: 3 };
+  const pinnedTabs = [
+    { id: 1, windowId: 10, pinned: true, active: false, index: 0 },
+    { id: 2, windowId: 10, pinned: false, active: false, index: 1 }
+  ];
+  assert.equal(selectDuplicateKeeper(pinnedTabs, 10, order).id, 1);
+
+  const activeWinsOverPinned = [
+    { id: 1, windowId: 10, pinned: true, active: false, index: 0 },
+    { id: 2, windowId: 10, pinned: false, active: true, index: 1 }
+  ];
+  assert.equal(selectDuplicateKeeper(activeWinsOverPinned, 10, order).id, 2);
+});
+
+test("duplicateKeyForUrl strips expanded tracking params and prefixes", () => {
+  const a = "https://example.com/item?id=5&ttclid=123&pk_campaign=spring&_ga=xyz";
+  const b = "https://example.com/item?id=5&hsa_acc=99&gbraid=abc";
+  assert.equal(duplicateKeyForUrl(a, "ignore-tracking"), duplicateKeyForUrl(b, "ignore-tracking"));
 });

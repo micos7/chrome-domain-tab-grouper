@@ -29,25 +29,42 @@ const DEFAULT_UNGROUPED_POSITION = "keep";
 const DUPLICATE_MATCH_MODES = ["exact", "ignore-hash", "ignore-tracking"];
 const DEFAULT_DUPLICATE_MATCH_MODE = "exact";
 const TRACKING_QUERY_PARAMS = new Set([
-  "fbclid", "gclid", "dclid", "msclkid", "mc_cid", "mc_eid",
-  "igshid", "_hsenc", "_hsmi", "ref", "ref_src", "si", "spm"
+  "fbclid", "gclid", "dclid", "msclkid", "yclid", "ttclid", "twclid", "li_fat_id",
+  "gbraid", "wbraid", "mc_cid", "mc_eid", "mkt_tok", "vero_id",
+  "igshid", "_hsenc", "_hsmi", "hsctatracking", "_ga", "_gl",
+  "ref", "ref_src", "si", "spm", "irclickid", "cjevent", "icid", "s_cid", "zanpid"
 ]);
+const TRACKING_QUERY_PREFIXES = ["utm_", "hsa_", "pk_", "mtm_", "oly_"];
 const EXPORT_SCHEMA_VERSION = 2;
 const GROUP_COLORS = ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
 const AUTO_GROUP_COLORS = ["blue", "green", "purple", "orange", "cyan", "pink", "yellow", "red"];
 const TAB_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
 const MULTI_PART_SUFFIXES = new Set([
   "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk",
-  "com.au", "net.au", "org.au", "edu.au",
-  "co.jp", "ne.jp", "or.jp", "ac.jp",
-  "co.nz", "org.nz", "net.nz",
-  "com.br", "org.br", "net.br",
+  "com.au", "net.au", "org.au", "edu.au", "gov.au",
+  "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
+  "co.nz", "org.nz", "net.nz", "govt.nz",
+  "com.br", "org.br", "net.br", "gov.br",
   "com.mx", "com.ar", "com.co", "com.pe",
-  "co.in", "org.in", "net.in",
-  "co.kr", "or.kr",
-  "com.cn", "org.cn", "net.cn", "com.tw", "com.hk", "com.sg",
-  "co.za", "co.il", "com.tr", "com.pl", "com.ua",
-  "github.io", "gitlab.io", "pages.dev", "vercel.app", "netlify.app", "appspot.com", "herokuapp.com"
+  "co.in", "org.in", "net.in", "gov.in", "ac.in",
+  "co.kr", "or.kr", "go.kr",
+  "com.cn", "org.cn", "net.cn", "edu.cn", "com.tw", "com.hk", "com.sg",
+  "co.id", "com.my", "com.ph", "com.vn", "co.th",
+  "co.za", "co.il", "org.il", "com.tr", "com.pl", "com.ua", "com.sa", "com.eg", "com.ng", "com.pk",
+  "github.io", "gitlab.io", "pages.dev", "workers.dev", "vercel.app", "netlify.app",
+  "appspot.com", "herokuapp.com", "fly.dev", "onrender.com", "web.app", "firebaseapp.com",
+  "azurewebsites.net", "notion.site", "myshopify.com", "substack.com"
+]);
+const NEW_TAB_URLS = new Set([
+  "chrome://newtab/",
+  "chrome://newtab",
+  "chrome://new-tab-page/",
+  "chrome://new-tab-page",
+  "edge://newtab/",
+  "edge://newtab",
+  "brave://newtab/",
+  "brave://newtab",
+  "about:blank"
 ]);
 
 function domainFor(tab) {
@@ -64,6 +81,26 @@ function domainFor(tab) {
 
 function isIpOrLocalhost(host) {
   return host === "localhost" || /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":");
+}
+
+function isValidRuleHost(value) {
+  const normalized = normalizedRuleDomain(value);
+  if (!normalized || /[\/?#@\s]/.test(normalized)) return false;
+  if (normalized === "localhost") return true;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(normalized)) return true;
+  if (!normalized.includes(".")) return false;
+  try {
+    const hostname = new URL(`https://${normalized}`).hostname.toLowerCase();
+    return Boolean(hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isNewTabUrl(url) {
+  if (!url) return false;
+  const normalized = String(url).trim().toLowerCase();
+  return NEW_TAB_URLS.has(normalized);
 }
 
 function baseDomainFor(host) {
@@ -182,12 +219,13 @@ function deterministicGroupColor(key) {
   return AUTO_GROUP_COLORS[(hash >>> 0) % AUTO_GROUP_COLORS.length];
 }
 
-function resolveGroupColor(key, baseTitle, settings = {}, customColor = null) {
+function resolveGroupColor(key, baseTitle, settings = {}, customColor = null, existingColor = null) {
   const domainColors = settings.domainColors ?? {};
   const explicit = domainColors[key] ?? domainColors[baseTitle];
   if (GROUP_COLORS.includes(explicit)) return explicit;
   if (GROUP_COLORS.includes(customColor)) return customColor;
   if (settings.autoColorGroups) return deterministicGroupColor(key);
+  if (GROUP_COLORS.includes(existingColor)) return existingColor;
   return "grey";
 }
 
@@ -287,7 +325,7 @@ function duplicateKeyForUrl(rawUrl, matchMode = DEFAULT_DUPLICATE_MATCH_MODE) {
       const kept = [];
       for (const [key, value] of parsed.searchParams.entries()) {
         const lower = key.toLowerCase();
-        if (lower.startsWith("utm_") || TRACKING_QUERY_PARAMS.has(lower)) continue;
+        if (TRACKING_QUERY_PARAMS.has(lower) || TRACKING_QUERY_PREFIXES.some((prefix) => lower.startsWith(prefix))) continue;
         kept.push([key, value]);
       }
       kept.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
@@ -298,6 +336,15 @@ function duplicateKeyForUrl(rawUrl, matchMode = DEFAULT_DUPLICATE_MATCH_MODE) {
   } catch {
     return rawUrl;
   }
+}
+
+function selectDuplicateKeeper(copies, currentWindowId, order = {}) {
+  const sorted = [...copies].sort((a, b) => compareTabs(a, b, "opened-newest", order));
+  return sorted.find((tab) => tab.active && tab.windowId === currentWindowId)
+    ?? sorted.find((tab) => tab.pinned && tab.windowId === currentWindowId)
+    ?? sorted.find((tab) => tab.pinned)
+    ?? sorted.find((tab) => tab.active)
+    ?? sorted[0];
 }
 
 function isHttpUrl(value) {
@@ -327,7 +374,8 @@ function buildBackupPayload(saved = {}) {
       groupOrderMode: normalizeGroupOrderMode(saved.groupOrderMode),
       ungroupedPosition: normalizeUngroupedPosition(saved.ungroupedPosition),
       autoCollapseInactive: Boolean(saved.autoCollapseInactive),
-      keepAudibleGroupsExpanded: saved.keepAudibleGroupsExpanded !== false
+      keepAudibleGroupsExpanded: saved.keepAudibleGroupsExpanded !== false,
+      protectManualGroups: saved.protectManualGroups !== false
     },
     domainRules: Array.isArray(saved.domainRules) ? saved.domainRules : [],
     customGroups: Array.isArray(saved.customGroups) ? saved.customGroups : [],
@@ -435,6 +483,7 @@ function sanitizeBackupPayload(raw) {
     ungroupedPosition: normalizeUngroupedPosition(srcSettings.ungroupedPosition),
     autoCollapseInactive: Boolean(srcSettings.autoCollapseInactive),
     keepAudibleGroupsExpanded: srcSettings.keepAudibleGroupsExpanded !== false,
+    protectManualGroups: srcSettings.protectManualGroups !== false,
     domainRules,
     customGroups,
     domainColors,
@@ -549,6 +598,8 @@ if (typeof module !== "undefined" && module.exports) {
     AUTO_GROUP_COLORS,
     domainFor,
     isIpOrLocalhost,
+    isValidRuleHost,
+    isNewTabUrl,
     baseDomainFor,
     normalizedRuleDomain,
     normalizedPattern,
@@ -568,6 +619,7 @@ if (typeof module !== "undefined" && module.exports) {
     normalizeUngroupedPosition,
     normalizeDuplicateMatchMode,
     duplicateKeyForUrl,
+    selectDuplicateKeeper,
     isHttpUrl,
     buildBackupPayload,
     sanitizeBackupPayload,
