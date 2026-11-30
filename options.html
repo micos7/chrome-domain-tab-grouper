@@ -7,181 +7,253 @@
     <link rel="stylesheet" href="options.css">
   </head>
   <body>
-    <main>
-      <h1>Domain Tab Grouper settings</h1>
-      <section>
-        <h2>New tabs</h2>
-        <p>Choose what happens when you open a new tab. Pinned tabs are never grouped or unpinned.</p>
-        <label for="new-tab-mode">New tab behavior
-          <select id="new-tab-mode">
-            <option value="auto-group">Automatically group new tabs by domain</option>
-            <option value="keep-ungrouped">Keep new tabs ungrouped (break out of opener’s group)</option>
-            <option value="off">Off (let Chrome handle new tabs)</option>
-          </select>
-        </label>
-        <p class="help">In auto-group mode, new web tabs join one group for their destination domain. Excluded and non-web tabs stay ungrouped after their opener when one is available.</p>
-        <label for="min-tabs-per-group">Minimum tabs required to create a group
-          <select id="min-tabs-per-group">
-            <option value="1">1 tab (group every matching tab)</option>
-            <option value="2">2 tabs (avoid single-tab groups)</option>
-            <option value="3">3 tabs</option>
-            <option value="4">4 tabs</option>
-            <option value="5">5 tabs</option>
-          </select>
-        </label>
-        <label class="checkbox-label">
-          <input id="auto-ungroup-below-min" type="checkbox">
-          Automatically ungroup extension-managed groups when they drop below the minimum
-        </label>
-        <label class="checkbox-label">
-          <input id="regroup-on-navigation" type="checkbox">
-          Move tabs to a new group when navigating to a different domain in the same tab
-        </label>
-        <label class="checkbox-label">
-          <input id="protect-manual-groups" type="checkbox">
-          Protect manually created tab groups (do not steal their tabs when grouping by domain)
-        </label>
-        <p class="help">Live navigation re-grouping only moves ungrouped tabs or tabs inside extension-managed groups (manually created groups are never touched).</p>
-      </section>
-      <section>
-        <h2>Appearance &amp; titles</h2>
-        <p>Customize default subdomain combining, automatic group colors, and how group names appear on the tab strip.</p>
-        <label class="checkbox-label">
-          <input id="combine-subdomains-default" type="checkbox">
-          Combine subdomains by base domain automatically (e.g. docs.example.co.uk → example.co.uk)
-        </label>
-        <label class="checkbox-label">
-          <input id="auto-color-groups" type="checkbox">
-          Automatically assign a consistent color to each group (custom colors below still take priority)
-        </label>
-        <label for="title-style">Group title format
-          <select id="title-style">
-            <option value="domain">Full domain (github.com)</option>
-            <option value="short">Short name (github)</option>
-            <option value="capitalized">Capitalized (Github)</option>
-          </select>
-        </label>
-        <label class="checkbox-label">
-          <input id="show-tab-count" type="checkbox">
-          Show tab count in extension-managed group titles (e.g. github.com (4))
-        </label>
-      </section>
-      <section>
-        <h2>Group strip &amp; focus mode</h2>
-        <p>Control how groups are arranged across the tab strip when grouping and optionally collapse inactive groups automatically.</p>
-        <div class="field-row">
-          <label for="group-order-mode">Group order on tab strip
-            <select id="group-order-mode">
-              <option value="manual">Manual (keep current order)</option>
-              <option value="alpha-asc">Group name A–Z</option>
-              <option value="alpha-desc">Group name Z–A</option>
-              <option value="size-desc">Largest groups first</option>
-              <option value="recent-desc">Most recently active first</option>
+    <div class="layout">
+      <aside class="sidebar" aria-label="Settings sections">
+        <h1>Domain Tab Grouper</h1>
+        <nav class="nav-links">
+          <a href="#sec-grouping">New tabs &amp; grouping</a>
+          <a href="#sec-appearance">Appearance &amp; strip</a>
+          <a href="#sec-custom-groups">Custom named groups</a>
+          <a href="#sec-tester">Rule tester</a>
+          <a href="#sec-domain-rules">Domain rules &amp; colors</a>
+          <a href="#sec-backup">Backup &amp; sync</a>
+        </nav>
+        <p id="status" role="status" aria-live="polite"></p>
+      </aside>
+      <main>
+        <section id="sec-grouping">
+          <h2>New tabs &amp; grouping</h2>
+          <p>Choose what happens when you open a new tab or navigate. Pinned tabs are never grouped or unpinned.</p>
+          <label for="new-tab-mode">New tab behavior
+            <select id="new-tab-mode">
+              <option value="auto-group">Automatically group new tabs by domain</option>
+              <option value="keep-ungrouped">Keep new tabs ungrouped (break out of opener’s group)</option>
+              <option value="off">Off (let Chrome handle new tabs)</option>
             </select>
           </label>
-          <label for="ungrouped-position">Ungrouped tabs position
-            <select id="ungrouped-position">
-              <option value="keep">Keep in place</option>
-              <option value="end">Place after groups</option>
-              <option value="start">Place before groups</option>
+          <p class="help">In auto-group mode, new web tabs join one group for their destination domain. Excluded and non-web tabs stay ungrouped after their opener when one is available.</p>
+          <label for="min-tabs-per-group">Minimum tabs required to create a group
+            <select id="min-tabs-per-group">
+              <option value="1">1 tab (group every matching tab)</option>
+              <option value="2">2 tabs (avoid single-tab groups)</option>
+              <option value="3">3 tabs</option>
+              <option value="4">4 tabs</option>
+              <option value="5">5 tabs</option>
             </select>
           </label>
-        </div>
-        <label class="checkbox-label">
-          <input id="auto-collapse-inactive" type="checkbox">
-          Auto-collapse inactive groups when switching tabs (Accordion Focus Mode)
-        </label>
-        <label class="checkbox-label">
-          <input id="keep-audible-expanded" type="checkbox">
-          Keep groups playing audio expanded in Focus Mode
-        </label>
-      </section>
-      <section>
-        <h2>Custom named groups</h2>
-        <p>Combine multiple domains, wildcards, or URL path prefixes (such as <code>github.com/my-org/*</code>) into one named group with a chosen color. Exclusions still take priority.</p>
-        <form id="custom-group-form">
-          <label>Group name <input id="custom-group-name" type="text" maxlength="40" placeholder="e.g. Work" required></label>
-          <label>Domains / URL patterns (comma-separated)
-            <input id="custom-group-patterns" type="text" placeholder="github.com, linear.app, figma.com" required>
+          <label class="checkbox-label">
+            <input id="auto-ungroup-below-min" type="checkbox">
+            Automatically ungroup extension-managed groups when they drop below the minimum
           </label>
-          <label>Color
-            <select id="custom-group-color">
-              <option value="">Auto / Grey</option>
-              <option value="grey">Grey</option>
-              <option value="blue">Blue</option>
-              <option value="red">Red</option>
-              <option value="yellow">Yellow</option>
-              <option value="green">Green</option>
-              <option value="pink">Pink</option>
-              <option value="purple">Purple</option>
-              <option value="cyan">Cyan</option>
-              <option value="orange">Orange</option>
-            </select>
+          <label class="checkbox-label">
+            <input id="regroup-on-navigation" type="checkbox">
+            Move tabs to a new group when navigating to a different domain or path in the same tab (supports SPAs)
           </label>
-          <button type="submit">Save custom group</button>
-        </form>
-        <div class="preset-row" aria-label="Starter group presets">
-          <span>Starter presets:</span>
-          <button type="button" class="secondary preset-btn" data-preset="google">+ Google</button>
-          <button type="button" class="secondary preset-btn" data-preset="dev">+ Dev</button>
-          <button type="button" class="secondary preset-btn" data-preset="social">+ Social</button>
-          <button type="button" class="secondary preset-btn" data-preset="shopping">+ Shopping</button>
-        </div>
-        <ul id="custom-group-list"></ul>
-      </section>
-      <section>
-        <h2>Domain rules</h2>
-        <p>Rules match the entered domain and its subdomains. Combine rules place subdomains in the parent domain’s group. Exclusions take priority over combine rules.</p>
-        <form id="rule-form">
-          <label>Domain <input id="rule-domain" type="text" placeholder="example.com" required></label>
-          <label>Action
-            <select id="rule-action">
-              <option value="combine">Combine subdomains</option>
-              <option value="exclude">Exclude domain</option>
-            </select>
+          <label class="checkbox-label">
+            <input id="protect-manual-groups" type="checkbox">
+            Protect manually created tab groups (do not steal their tabs when grouping by domain)
           </label>
-          <button type="submit">Add rule</button>
-          <button id="apply-rules" class="secondary" type="button">Apply rules to open windows</button>
-        </form>
-        <ul id="rule-list"></ul>
-      </section>
-      <section>
-        <h2>Domain group colors</h2>
-        <form id="color-form">
-          <label>Group domain <input id="color-domain" type="text" placeholder="example.com" required></label>
-          <label>Color
-            <select id="group-color">
-              <option value="">Grey (default)</option>
-              <option value="grey">Grey</option>
-              <option value="blue">Blue</option>
-              <option value="red">Red</option>
-              <option value="yellow">Yellow</option>
-              <option value="green">Green</option>
-              <option value="pink">Pink</option>
-              <option value="purple">Purple</option>
-              <option value="cyan">Cyan</option>
-              <option value="orange">Orange</option>
-            </select>
+          <label class="checkbox-label">
+            <input id="include-port-localhost" type="checkbox">
+            Group localhost &amp; IP tabs separately by port (e.g. <code>localhost:3000</code> vs <code>localhost:8080</code>)
           </label>
-          <button type="submit">Save color</button>
-        </form>
-        <ul id="color-list"></ul>
-      </section>
-      <section>
-        <h2>Backup &amp; restore (JSON)</h2>
-        <p>Export all settings, domain rules, custom groups, colors, and saved workspaces to a local JSON file, or import a backup on another computer.</p>
-        <div class="field-row">
-          <button id="export-backup" type="button">Export JSON backup</button>
-          <button id="import-backup" class="secondary" type="button">Import JSON backup</button>
-          <input id="import-backup-file" type="file" accept="application/json,.json" hidden>
-        </div>
-        <label class="checkbox-label">
-          <input id="merge-imported-workspaces" type="checkbox" checked>
-          Keep existing saved workspaces when importing (merge by name)
-        </label>
-      </section>
-      <p id="status" role="status" aria-live="polite"></p>
-    </main>
+        </section>
+
+        <section id="sec-appearance">
+          <h2>Appearance, strip &amp; focus mode</h2>
+          <p>Customize default subdomain combining, colors, titles, toolbar badge, strip ordering, and Accordion Focus Mode.</p>
+          <label class="checkbox-label">
+            <input id="combine-subdomains-default" type="checkbox">
+            Combine subdomains by base domain automatically (e.g. docs.example.co.uk → example.co.uk)
+          </label>
+          <label class="checkbox-label">
+            <input id="auto-color-groups" type="checkbox">
+            Automatically assign a consistent color to each group (custom colors and manual picks still take priority)
+          </label>
+          <div class="field-row">
+            <label for="title-style">Group title format
+              <select id="title-style">
+                <option value="domain">Full domain (github.com)</option>
+                <option value="short">Short name (github)</option>
+                <option value="capitalized">Capitalized (Github)</option>
+              </select>
+            </label>
+            <label for="badge-mode">Toolbar icon badge
+              <select id="badge-mode">
+                <option value="off">Off (action flashes only)</option>
+                <option value="tabs">Tab count in active window</option>
+                <option value="groups">Group count in active window</option>
+              </select>
+            </label>
+          </div>
+          <label class="checkbox-label">
+            <input id="show-tab-count" type="checkbox">
+            Show tab count in extension-managed group titles (e.g. github.com (4))
+          </label>
+          <div class="field-row">
+            <label for="group-order-mode">Group order on tab strip
+              <select id="group-order-mode">
+                <option value="manual">Manual (keep current order)</option>
+                <option value="alpha-asc">Group name A–Z</option>
+                <option value="alpha-desc">Group name Z–A</option>
+                <option value="size-desc">Largest groups first</option>
+                <option value="recent-desc">Most recently active first</option>
+              </select>
+            </label>
+            <label for="ungrouped-position">Ungrouped tabs position
+              <select id="ungrouped-position">
+                <option value="keep">Keep in place</option>
+                <option value="end">Place after groups</option>
+                <option value="start">Place before groups</option>
+              </select>
+            </label>
+          </div>
+          <label class="checkbox-label">
+            <input id="auto-collapse-inactive" type="checkbox">
+            Auto-collapse inactive groups when switching tabs (Accordion Focus Mode)
+          </label>
+          <label class="checkbox-label">
+            <input id="keep-audible-expanded" type="checkbox">
+            Keep groups playing audio expanded in Focus Mode
+          </label>
+        </section>
+
+        <section id="sec-custom-groups">
+          <h2>Custom named groups</h2>
+          <p>Combine domains, wildcards (<code>docs.*.example.com</code>, <code>github.com/*/pulls</code>), ports (<code>localhost:3000</code>), path prefixes (<code>github.com/my-org/*</code>), or title keywords (<code>title:JIRA</code>) into one named group. Exclusions still take priority.</p>
+          <form id="custom-group-form">
+            <label>Group name <input id="custom-group-name" type="text" maxlength="40" placeholder="e.g. Work" required></label>
+            <label class="grow-field">Domains / patterns (comma-separated)
+              <input id="custom-group-patterns" type="text" placeholder="github.com/my-org/*, linear.app, title:Sprint" required>
+            </label>
+            <label>Color
+              <select id="custom-group-color">
+                <option value="">Auto / Grey</option>
+                <option value="grey">Grey</option>
+                <option value="blue">Blue</option>
+                <option value="red">Red</option>
+                <option value="yellow">Yellow</option>
+                <option value="green">Green</option>
+                <option value="pink">Pink</option>
+                <option value="purple">Purple</option>
+                <option value="cyan">Cyan</option>
+                <option value="orange">Orange</option>
+              </select>
+            </label>
+            <label>Default sort (optional)
+              <select id="custom-group-sort">
+                <option value="">Use global default</option>
+                <option value="manual">Manual (keep my order)</option>
+                <option value="opened-newest">Opened newest first</option>
+                <option value="opened-oldest">Opened oldest first</option>
+                <option value="title-asc">Title A–Z</option>
+                <option value="title-desc">Title Z–A</option>
+                <option value="url-asc">URL A–Z</option>
+                <option value="url-desc">URL Z–A</option>
+                <option value="recent-first">Recently used first</option>
+                <option value="recent-last">Least recently used first</option>
+              </select>
+            </label>
+            <label class="checkbox-label full-row">
+              <input id="custom-group-keep-expanded" type="checkbox">
+              Keep this group expanded in Accordion Focus Mode
+            </label>
+            <button type="submit">Save custom group</button>
+          </form>
+          <div class="preset-row" aria-label="Starter group presets">
+            <span>Starter presets:</span>
+            <button type="button" class="secondary preset-btn" data-preset="google">+ Google</button>
+            <button type="button" class="secondary preset-btn" data-preset="dev">+ Dev</button>
+            <button type="button" class="secondary preset-btn" data-preset="social">+ Social</button>
+            <button type="button" class="secondary preset-btn" data-preset="shopping">+ Shopping</button>
+          </div>
+          <ul id="custom-group-list"></ul>
+        </section>
+
+        <section id="sec-tester">
+          <h2>Interactive rule tester</h2>
+          <p>Paste any URL (and optional tab title) to see which rule wins and what group title &amp; color it produces.</p>
+          <div class="field-row">
+            <label class="grow-field">Test URL
+              <input id="test-rule-url" type="text" placeholder="https://github.com/my-org/repo/pulls">
+            </label>
+            <label class="grow-field">Test tab title (optional)
+              <input id="test-rule-title" type="text" placeholder="e.g. JIRA-123 Fix tab grouping">
+            </label>
+          </div>
+          <div id="rule-test-result" class="test-result" aria-live="polite">Enter a URL above to preview rule resolution.</div>
+        </section>
+
+        <section id="sec-domain-rules">
+          <h2>Domain rules &amp; colors</h2>
+          <p>Rules match the entered domain and its subdomains. Exclusions always take priority over custom groups and combine rules.</p>
+          <form id="rule-form">
+            <label>Domain <input id="rule-domain" type="text" placeholder="example.com or localhost" required></label>
+            <label>Action
+              <select id="rule-action">
+                <option value="combine">Combine subdomains</option>
+                <option value="exclude">Exclude domain</option>
+              </select>
+            </label>
+            <button type="submit">Add rule</button>
+            <button id="apply-rules" class="secondary" type="button">Apply rules to open windows</button>
+          </form>
+          <div class="filter-bar">
+            <input id="rule-filter" type="search" placeholder="Filter domain rules…" aria-label="Filter domain rules">
+          </div>
+          <ul id="rule-list"></ul>
+
+          <hr class="section-divider">
+          <h3>Domain group colors</h3>
+          <form id="color-form">
+            <label>Group domain <input id="color-domain" type="text" placeholder="example.com or localhost" required></label>
+            <label>Color
+              <select id="group-color">
+                <option value="">Grey (default)</option>
+                <option value="grey">Grey</option>
+                <option value="blue">Blue</option>
+                <option value="red">Red</option>
+                <option value="yellow">Yellow</option>
+                <option value="green">Green</option>
+                <option value="pink">Pink</option>
+                <option value="purple">Purple</option>
+                <option value="cyan">Cyan</option>
+                <option value="orange">Orange</option>
+              </select>
+            </label>
+            <button type="submit">Save color</button>
+          </form>
+          <div class="filter-bar">
+            <input id="color-filter" type="search" placeholder="Filter domain colors…" aria-label="Filter domain colors">
+          </div>
+          <ul id="color-list"></ul>
+        </section>
+
+        <section id="sec-backup">
+          <h2>Backup, Chrome Sync &amp; reset</h2>
+          <p>Export all settings, domain rules, custom groups, colors, and saved workspaces to a local JSON file, or opt in to Chrome profile sync for lightweight settings &amp; rules.</p>
+          <div class="field-row">
+            <button id="export-backup" type="button">Export JSON backup</button>
+            <button id="import-backup" class="secondary" type="button">Import JSON backup</button>
+            <input id="import-backup-file" type="file" accept="application/json,.json" hidden>
+          </div>
+          <label class="checkbox-label">
+            <input id="merge-imported-workspaces" type="checkbox" checked>
+            Keep existing saved workspaces when importing (merge by name)
+          </label>
+          <hr class="section-divider">
+          <label class="checkbox-label">
+            <input id="sync-settings-enabled" type="checkbox">
+            Sync settings, rules &amp; colors via Chrome profile (<code>chrome.storage.sync</code>; workspaces stay local)
+          </label>
+          <div class="field-row">
+            <button id="sync-push-now" class="secondary" type="button">Push to Chrome Sync</button>
+            <button id="sync-pull-now" class="secondary" type="button">Pull from Chrome Sync</button>
+            <button id="reset-settings" class="secondary danger-btn" type="button">Reset settings to defaults</button>
+          </div>
+        </section>
+      </main>
+    </div>
     <script src="common.js"></script>
     <script src="options.js"></script>
   </body>

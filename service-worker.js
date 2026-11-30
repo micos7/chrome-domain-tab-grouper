@@ -16,6 +16,43 @@ const scheduledWindowCleanups = new Map();
 const startupRestoredTabIds = new Set();
 let startupRestoreInProgress = false;
 let badgeFlashTimer = null;
+let syncWriteInFlight = false;
+const SYNC_STORAGE_KEY = "syncedSettingsV3";
+
+async function pushSettingsToSync() {
+  if (!chrome.storage.sync) return { ok: false, reason: "Chrome sync storage unavailable." };
+  const saved = await chrome.storage.local.get(null);
+  if (!saved.syncSettingsEnabled) return { ok: false, reason: "Sync is disabled." };
+  const payload = buildSyncPayload(saved);
+  const serializedSize = new Blob([JSON.stringify(payload)]).size;
+  if (serializedSize > 7800) {
+    throw new Error(`Synced settings (${serializedSize} bytes) exceed Chrome's 8 KB per-item sync limit. Reduce rules or export JSON instead.`);
+  }
+  syncWriteInFlight = true;
+  try {
+    await chrome.storage.sync.set({ [SYNC_STORAGE_KEY]: payload });
+    return { ok: true, bytes: serializedSize };
+  } finally {
+    setTimeout(() => { syncWriteInFlight = false; }, 300);
+  }
+}
+
+async function pullSettingsFromSync() {
+  if (!chrome.storage.sync) return { ok: false };
+  const result = await chrome.storage.sync.get(SYNC_STORAGE_KEY);
+  const remote = result?.[SYNC_STORAGE_KEY];
+  if (!remote || typeof remote !== "object") return { ok: false, empty: true };
+  const sanitized = sanitizeBackupPayload(remote);
+  delete sanitized.savedWorkspaces;
+  syncWriteInFlight = true;
+  try {
+    await chrome.storage.local.set({ ...sanitized, syncSettingsEnabled: true });
+    await refreshExistingGroups().catch(() => {});
+    return { ok: true };
+  } finally {
+    setTimeout(() => { syncWriteInFlight = false; }, 300);
+  }
+}
 
 async function flashBadge(text, color = "#1769e0", durationMs = 1800) {
   if (!chrome.action?.setBadgeText) return;
@@ -348,7 +385,16 @@ async function loadSettings() {
     "ungroupedPosition",
     "autoCollapseInactive",
     "keepAudibleGroupsExpanded",
-    "protectManualGroups"
+    "protectManualGroups",
+    "includePortForLocalhost",
+    "badgeMode",
+    "syncSettingsEnabled",
+    "autoSleepMinutes",
+    "autoSleepProtectActiveGroup",
+    "autoSleepOnCollapse",
+    "autoSleepExcludeDomains",
+    "autoSnapshotEnabled",
+    "restoreWorkspacesSleeping"
   ]);
   const newTabMode = normalizeNewTabMode(saved.newTabMode, saved.autoGroupNewTabs, saved.newTabPolicy);
   return {
@@ -364,15 +410,26 @@ async function loadSettings() {
     minTabsPerGroup: normalizeMinTabsPerGroup(saved.minTabsPerGroup),
     autoUngroupBelowMin: Boolean(saved.autoUngroupBelowMin),
     regroupOnNavigation: Boolean(saved.regroupOnNavigation),
+    protectManualGroups: saved.protectManualGroups !== false,
+    includePortForLocalhost: Boolean(saved.includePortForLocalhost),
     combineSubdomainsByDefault: Boolean(saved.combineSubdomainsByDefault),
     autoColorGroups: Boolean(saved.autoColorGroups),
     titleStyle: normalizeTitleStyle(saved.titleStyle),
     showTabCount: Boolean(saved.showTabCount),
+    badgeMode: normalizeBadgeMode(saved.badgeMode),
     groupOrderMode: normalizeGroupOrderMode(saved.groupOrderMode),
     ungroupedPosition: normalizeUngroupedPosition(saved.ungroupedPosition),
     autoCollapseInactive: Boolean(saved.autoCollapseInactive),
     keepAudibleGroupsExpanded: saved.keepAudibleGroupsExpanded !== false,
-    protectManualGroups: saved.protectManualGroups !== false
+    syncSettingsEnabled: Boolean(saved.syncSettingsEnabled),
+    autoSleepMinutes: normalizeAutoSleepMinutes(saved.autoSleepMinutes),
+    autoSleepProtectActiveGroup: saved.autoSleepProtectActiveGroup !== false,
+    autoSleepOnCollapse: Boolean(saved.autoSleepOnCollapse),
+    autoSleepExcludeDomains: saved.autoSleepExcludeDomains !== undefined
+      ? normalizeExcludeDomainsList(saved.autoSleepExcludeDomains)
+      : [...DEFAULT_AUTO_SLEEP_EXCLUDE_DOMAINS],
+    autoSnapshotEnabled: Boolean(saved.autoSnapshotEnabled),
+    restoreWorkspacesSleeping: Boolean(saved.restoreWorkspacesSleeping)
   };
 }
 
@@ -380,6 +437,12 @@ function isManagedGroup(group, settings) {
   if (!group?.title) return false;
   const base = stripTabCountSuffix(group.title);
   return settings.managedDomains.includes(base) || settings.managedDomains.includes(group.title);
+}
+
+function customGroupForTitle(title, settings) {
+  const base = stripTabCountSuffix(title ?? "");
+  if (!base) return null;
+  return (settings.customGroups ?? []).find((custom) => String(custom?.name ?? "").trim() === base) ?? null;
 }
 
 function sortModeForGroup(group, settings) {
@@ -393,7 +456,8 @@ function sortModeForGroup(group, settings) {
   const titleMode = groupBaseTitle
     ? (settings.groupSortModesByTitle[groupBaseTitle] ?? settings.groupSortModesByTitle[group.title])
     : null;
-  return normalizeSortMode(idMode ?? titleMode ?? settings.sortMode);
+  const customRuleMode = customGroupForTitle(group.title, settings)?.sortMode || null;
+  return normalizeSortMode(idMode ?? titleMode ?? customRuleMode ?? settings.sortMode);
 }
 
 async function sortGroup(groupId, settings = null, group = null) {
@@ -885,7 +949,7 @@ async function groupWindow(windowId, { recordUndo = true } = {}) {
   for (const tab of tabs) {
     if (tab.pinned || tab.id === undefined) continue;
     if (tab.groupId >= 0 && unmanagedGroupIds.has(tab.groupId)) continue;
-    const host = domainFor(tab);
+    const host = domainFor(tab, { includePortForLocalhost: settings.includePortForLocalhost });
     if (!host) continue;
     const resolved = resolveGroupTarget(tab, settings);
     if (!resolved) {
@@ -1000,6 +1064,8 @@ async function applyAutoCollapse(windowId, activeGroupId, settings = null) {
       continue;
     }
     if (group.collapsed) continue;
+    const customRule = customGroupForTitle(group.title, settings);
+    if (customRule?.keepExpandedInFocusMode) continue;
     if (settings.keepAudibleGroupsExpanded) {
       const hasAudible = tabs.some((tab) => tab.groupId === group.id && tab.audible);
       if (hasAudible) continue;
@@ -1486,6 +1552,22 @@ chrome.commands.onCommand.addListener(async (command) => {
   }
 });
 
+chrome.storage.onChanged?.addListener((changes, areaName) => {
+  if (syncWriteInFlight) return;
+  if (areaName === "local") {
+    const touchedSyncKey = Object.keys(changes).some((key) => SYNC_SETTING_KEYS.includes(key));
+    if (touchedSyncKey) {
+      pushSettingsToSync().catch((error) => console.warn("Could not push settings to Chrome sync", error));
+    }
+  } else if (areaName === "sync" && changes[SYNC_STORAGE_KEY]?.newValue) {
+    chrome.storage.local.get("syncSettingsEnabled").then(({ syncSettingsEnabled }) => {
+      if (syncSettingsEnabled) {
+        pullSettingsFromSync().catch((error) => console.warn("Could not pull settings from Chrome sync", error));
+      }
+    }).catch(() => {});
+  }
+});
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === "group-window") {
     groupWindow(message.windowId).then((groups) => sendResponse({ groups })).catch((error) => sendResponse({ error: error.message }));
@@ -1536,6 +1618,23 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     restoreWorkspace(message.workspace, { targetWindowId: message.targetWindowId ?? null })
       .then((result) => sendResponse(result))
       .catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "sync-push-now") {
+    pushSettingsToSync().then((result) => sendResponse(result)).catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "sync-pull-now") {
+    pullSettingsFromSync().then((result) => sendResponse(result)).catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "reset-settings") {
+    (async () => {
+      const defaults = buildDefaultSettings();
+      await chrome.storage.local.set(defaults);
+      await refreshExistingGroups().catch(() => {});
+      sendResponse({ ok: true });
+    })().catch((error) => sendResponse({ error: error.message }));
     return true;
   }
 });

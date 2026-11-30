@@ -7,22 +7,30 @@ const STARTER_PRESETS = {
   google: {
     name: "Google",
     color: "blue",
-    patterns: ["mail.google.com", "docs.google.com", "drive.google.com", "calendar.google.com", "meet.google.com"]
+    patterns: ["mail.google.com", "docs.google.com", "drive.google.com", "calendar.google.com", "meet.google.com"],
+    sortMode: "",
+    keepExpandedInFocusMode: false
   },
   dev: {
     name: "Dev",
     color: "purple",
-    patterns: ["github.com", "gitlab.com", "stackoverflow.com", "developer.mozilla.org", "localhost"]
+    patterns: ["github.com", "gitlab.com", "stackoverflow.com", "developer.mozilla.org", "localhost"],
+    sortMode: "",
+    keepExpandedInFocusMode: false
   },
   social: {
     name: "Social",
     color: "pink",
-    patterns: ["reddit.com", "x.com", "twitter.com", "youtube.com", "linkedin.com"]
+    patterns: ["reddit.com", "x.com", "twitter.com", "youtube.com", "linkedin.com"],
+    sortMode: "",
+    keepExpandedInFocusMode: false
   },
   shopping: {
     name: "Shopping",
     color: "orange",
-    patterns: ["amazon.com", "ebay.com", "etsy.com"]
+    patterns: ["amazon.com", "ebay.com", "etsy.com"],
+    sortMode: "",
+    keepExpandedInFocusMode: false
   }
 };
 
@@ -49,14 +57,17 @@ async function readSettings() {
     "autoUngroupBelowMin",
     "regroupOnNavigation",
     "protectManualGroups",
+    "includePortForLocalhost",
     "combineSubdomainsByDefault",
     "autoColorGroups",
     "titleStyle",
     "showTabCount",
+    "badgeMode",
     "groupOrderMode",
     "ungroupedPosition",
     "autoCollapseInactive",
-    "keepAudibleGroupsExpanded"
+    "keepAudibleGroupsExpanded",
+    "syncSettingsEnabled"
   ]);
 }
 
@@ -65,14 +76,22 @@ const minTabsSelect = document.querySelector("#min-tabs-per-group");
 const autoUngroupCheckbox = document.querySelector("#auto-ungroup-below-min");
 const regroupOnNavCheckbox = document.querySelector("#regroup-on-navigation");
 const protectManualGroupsCheckbox = document.querySelector("#protect-manual-groups");
+const includePortCheckbox = document.querySelector("#include-port-localhost");
 const combineSubdomainsCheckbox = document.querySelector("#combine-subdomains-default");
 const autoColorCheckbox = document.querySelector("#auto-color-groups");
 const titleStyleSelect = document.querySelector("#title-style");
+const badgeModeSelect = document.querySelector("#badge-mode");
 const showTabCountCheckbox = document.querySelector("#show-tab-count");
 const groupOrderModeSelect = document.querySelector("#group-order-mode");
 const ungroupedPositionSelect = document.querySelector("#ungrouped-position");
 const autoCollapseCheckbox = document.querySelector("#auto-collapse-inactive");
 const keepAudibleCheckbox = document.querySelector("#keep-audible-expanded");
+const syncSettingsCheckbox = document.querySelector("#sync-settings-enabled");
+const ruleFilterInput = document.querySelector("#rule-filter");
+const colorFilterInput = document.querySelector("#color-filter");
+const testUrlInput = document.querySelector("#test-rule-url");
+const testTitleInput = document.querySelector("#test-rule-title");
+const ruleTestResult = document.querySelector("#rule-test-result");
 
 async function loadNewTabSettings() {
   const settings = await readSettings();
@@ -81,14 +100,17 @@ async function loadNewTabSettings() {
   autoUngroupCheckbox.checked = Boolean(settings.autoUngroupBelowMin);
   regroupOnNavCheckbox.checked = Boolean(settings.regroupOnNavigation);
   protectManualGroupsCheckbox.checked = settings.protectManualGroups !== false;
+  includePortCheckbox.checked = Boolean(settings.includePortForLocalhost);
   combineSubdomainsCheckbox.checked = Boolean(settings.combineSubdomainsByDefault);
   autoColorCheckbox.checked = Boolean(settings.autoColorGroups);
   titleStyleSelect.value = normalizeTitleStyle(settings.titleStyle);
+  badgeModeSelect.value = normalizeBadgeMode(settings.badgeMode);
   showTabCountCheckbox.checked = Boolean(settings.showTabCount);
   groupOrderModeSelect.value = normalizeGroupOrderMode(settings.groupOrderMode);
   ungroupedPositionSelect.value = normalizeUngroupedPosition(settings.ungroupedPosition);
   autoCollapseCheckbox.checked = Boolean(settings.autoCollapseInactive);
   keepAudibleCheckbox.checked = settings.keepAudibleGroupsExpanded !== false;
+  syncSettingsCheckbox.checked = Boolean(settings.syncSettingsEnabled);
 }
 
 async function refreshGroups() {
@@ -108,8 +130,54 @@ function addDeleteButton(label, callback) {
   return button;
 }
 
+async function runRuleTest() {
+  const rawUrl = testUrlInput.value.trim();
+  const title = testTitleInput.value.trim();
+  if (!rawUrl) {
+    ruleTestResult.textContent = "Enter a URL above to preview rule resolution.";
+    return;
+  }
+  const url = /^https?:\/\//i.test(rawUrl) || /^[a-z]+:/i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+  const settings = await readSettings();
+  const explanation = explainGroupTarget({ url, title }, settings);
+  ruleTestResult.replaceChildren();
+
+  if (!explanation.target) {
+    const pill = document.createElement("span");
+    pill.className = "test-pill";
+    pill.textContent = explanation.matchedBy === "excluded" ? "Excluded" : "Not grouped";
+    const detail = document.createElement("span");
+    detail.textContent = explanation.detail;
+    ruleTestResult.append(pill, detail);
+    return;
+  }
+
+  const pill = document.createElement("span");
+  pill.className = "test-pill";
+  const swatch = document.createElement("span");
+  swatch.className = `color-swatch swatch-${explanation.target.color}`;
+  swatch.setAttribute("aria-hidden", "true");
+  const label = document.createElement("span");
+  label.textContent = formatGroupTitle(explanation.target.key, {
+    titleStyle: settings.titleStyle,
+    isCustom: explanation.target.isCustom,
+    tabCount: 3,
+    showTabCount: Boolean(settings.showTabCount)
+  });
+  pill.append(swatch, label);
+
+  const detail = document.createElement("span");
+  const extras = [];
+  if (explanation.target.sortMode) extras.push(`sort: ${SORT_MODE_LABELS[explanation.target.sortMode]}`);
+  if (explanation.target.keepExpandedInFocusMode) extras.push("stays expanded in Focus Mode");
+  detail.textContent = `${explanation.detail}${extras.length ? ` · ${extras.join(" · ")}` : ""}`;
+  ruleTestResult.append(pill, detail);
+}
+
 async function render() {
   const settings = await readSettings();
+  const ruleFilter = ruleFilterInput.value.trim().toLowerCase();
+  const colorFilter = colorFilterInput.value.trim().toLowerCase();
   ruleList.replaceChildren();
   colorList.replaceChildren();
   customGroupList.replaceChildren();
@@ -129,6 +197,18 @@ async function render() {
     patterns.className = "rule-patterns";
     patterns.textContent = ` — ${(custom.patterns ?? []).join(", ")}`;
     textWrap.append(title, patterns);
+    if (custom.sortMode && SORT_MODE_LABELS[custom.sortMode]) {
+      const badge = document.createElement("span");
+      badge.className = "rule-meta";
+      badge.textContent = SORT_MODE_LABELS[custom.sortMode];
+      textWrap.append(badge);
+    }
+    if (custom.keepExpandedInFocusMode) {
+      const badge = document.createElement("span");
+      badge.className = "rule-meta";
+      badge.textContent = "Focus-pinned";
+      textWrap.append(badge);
+    }
     description.append(swatch, textWrap);
     const actions = document.createElement("span");
     actions.className = "item-actions";
@@ -140,6 +220,8 @@ async function render() {
       document.querySelector("#custom-group-name").value = custom.name;
       document.querySelector("#custom-group-patterns").value = (custom.patterns ?? []).join(", ");
       document.querySelector("#custom-group-color").value = GROUP_COLORS.includes(custom.color) ? custom.color : "";
+      document.querySelector("#custom-group-sort").value = SORT_MODES.includes(custom.sortMode) ? custom.sortMode : "";
+      document.querySelector("#custom-group-keep-expanded").checked = Boolean(custom.keepExpandedInFocusMode);
       document.querySelector("#custom-group-name").focus();
       statusMessage.textContent = `Editing custom group “${custom.name}”. Save to update.`;
     });
@@ -157,6 +239,7 @@ async function render() {
   }
 
   for (const rule of settings.domainRules ?? []) {
+    if (ruleFilter && !rule.domain.toLowerCase().includes(ruleFilter) && !rule.action.includes(ruleFilter)) continue;
     const row = document.createElement("li");
     const description = document.createElement("span");
     description.textContent = `${rule.domain} — ${rule.action === "exclude" ? "exclude domain and subdomains" : "combine subdomains"}`;
@@ -170,6 +253,7 @@ async function render() {
   }
 
   for (const [domain, color] of Object.entries(settings.domainColors ?? {})) {
+    if (colorFilter && !domain.toLowerCase().includes(colorFilter) && !color.toLowerCase().includes(colorFilter)) continue;
     const row = document.createElement("li");
     const description = document.createElement("span");
     description.className = "color-item";
@@ -189,6 +273,8 @@ async function render() {
     }));
     colorList.append(row);
   }
+
+  await runRuleTest();
 }
 
 document.querySelector("#rule-form").addEventListener("submit", async (event) => {
@@ -278,7 +364,7 @@ autoUngroupCheckbox.addEventListener("change", async () => {
 regroupOnNavCheckbox.addEventListener("change", async () => {
   await chrome.storage.local.set({ regroupOnNavigation: regroupOnNavCheckbox.checked });
   statusMessage.textContent = regroupOnNavCheckbox.checked
-    ? "Tabs navigating to another domain will automatically move to the matching group."
+    ? "Tabs navigating to another domain or path will automatically move to the matching group."
     : "Same-tab navigation will keep tabs in their current group.";
 });
 
@@ -289,8 +375,17 @@ protectManualGroupsCheckbox.addEventListener("change", async () => {
     : "Manual Group tabs by domain may move tabs out of manually created groups.";
 });
 
+includePortCheckbox.addEventListener("change", async () => {
+  await chrome.storage.local.set({ includePortForLocalhost: includePortCheckbox.checked });
+  await runRuleTest();
+  statusMessage.textContent = includePortCheckbox.checked
+    ? "Localhost and IP tabs will group separately by port."
+    : "Localhost and IP tabs will group by hostname regardless of port.";
+});
+
 combineSubdomainsCheckbox.addEventListener("change", async () => {
   await chrome.storage.local.set({ combineSubdomainsByDefault: combineSubdomainsCheckbox.checked });
+  await runRuleTest();
   statusMessage.textContent = combineSubdomainsCheckbox.checked
     ? "Subdomains will combine by base domain by default on future grouping."
     : "Subdomains will group by full hostname unless a combine rule applies.";
@@ -299,21 +394,33 @@ combineSubdomainsCheckbox.addEventListener("change", async () => {
 autoColorCheckbox.addEventListener("change", async () => {
   await chrome.storage.local.set({ autoColorGroups: autoColorCheckbox.checked });
   await refreshGroups();
+  await runRuleTest();
   statusMessage.textContent = autoColorCheckbox.checked
     ? "Automatic consistent group colors enabled and applied."
-    : "Groups without a custom color will default to grey.";
+    : "Groups without a custom color will preserve manual colors or default to grey.";
 });
 
 titleStyleSelect.addEventListener("change", async () => {
   const titleStyle = normalizeTitleStyle(titleStyleSelect.value);
   await chrome.storage.local.set({ titleStyle });
   await refreshGroups();
+  await runRuleTest();
   statusMessage.textContent = "Group title format saved and applied.";
+});
+
+badgeModeSelect.addEventListener("change", async () => {
+  const badgeMode = normalizeBadgeMode(badgeModeSelect.value);
+  await chrome.storage.local.set({ badgeMode });
+  await chrome.runtime.sendMessage({ type: "refresh-badge" }).catch(() => {});
+  statusMessage.textContent = badgeMode === "off"
+    ? "Toolbar icon badge counter turned off."
+    : `Toolbar icon badge set to show active window ${badgeMode}.`;
 });
 
 showTabCountCheckbox.addEventListener("change", async () => {
   await chrome.storage.local.set({ showTabCount: showTabCountCheckbox.checked });
   await refreshGroups();
+  await runRuleTest();
   statusMessage.textContent = showTabCountCheckbox.checked
     ? "Tab counts enabled in extension-managed group titles."
     : "Tab counts removed from extension-managed group titles.";
@@ -347,11 +454,11 @@ keepAudibleCheckbox.addEventListener("change", async () => {
     : "Focus Mode will also collapse groups playing audio.";
 });
 
-async function saveCustomGroup(name, patterns, color) {
+async function saveCustomGroup(name, patterns, color, sortMode = "", keepExpandedInFocusMode = false) {
   const cleanName = String(name ?? "").trim();
   const cleanPatterns = [...new Set(patterns.map((item) => normalizedPattern(item)).filter(Boolean))];
   if (!cleanName || !cleanPatterns.length) {
-    statusMessage.textContent = "Enter a group name and at least one valid domain or URL pattern.";
+    statusMessage.textContent = "Enter a group name and at least one valid domain, URL, or title: pattern.";
     return;
   }
   const settings = await readSettings();
@@ -359,7 +466,9 @@ async function saveCustomGroup(name, patterns, color) {
   next.push({
     name: cleanName,
     color: GROUP_COLORS.includes(color) ? color : "",
-    patterns: cleanPatterns
+    patterns: cleanPatterns,
+    sortMode: SORT_MODES.includes(sortMode) ? sortMode : "",
+    keepExpandedInFocusMode: Boolean(keepExpandedInFocusMode)
   });
   await chrome.storage.local.set({ customGroups: next });
   await refreshGroups();
@@ -372,17 +481,34 @@ document.querySelector("#custom-group-form").addEventListener("submit", async (e
   const nameInput = document.querySelector("#custom-group-name");
   const patternsInput = document.querySelector("#custom-group-patterns");
   const colorSelect = document.querySelector("#custom-group-color");
-  await saveCustomGroup(nameInput.value, patternsInput.value.split(/[\n,]+/), colorSelect.value);
+  const sortSelect = document.querySelector("#custom-group-sort");
+  const keepExpanded = document.querySelector("#custom-group-keep-expanded");
+  await saveCustomGroup(
+    nameInput.value,
+    patternsInput.value.split(/[\n,]+/),
+    colorSelect.value,
+    sortSelect.value,
+    keepExpanded.checked
+  );
   nameInput.value = "";
   patternsInput.value = "";
+  sortSelect.value = "";
+  keepExpanded.checked = false;
 });
 
 for (const button of document.querySelectorAll(".preset-btn")) {
   button.addEventListener("click", async () => {
     const preset = STARTER_PRESETS[button.dataset.preset];
-    if (preset) await saveCustomGroup(preset.name, preset.patterns, preset.color);
+    if (preset) {
+      await saveCustomGroup(preset.name, preset.patterns, preset.color, preset.sortMode, preset.keepExpandedInFocusMode);
+    }
   });
 }
+
+ruleFilterInput.addEventListener("input", () => render());
+colorFilterInput.addEventListener("input", () => render());
+testUrlInput.addEventListener("input", () => runRuleTest());
+testTitleInput.addEventListener("input", () => runRuleTest());
 
 document.querySelector("#export-backup").addEventListener("click", async () => {
   try {
@@ -430,6 +556,62 @@ importFileInput.addEventListener("change", async () => {
     statusMessage.textContent = `Imported settings, ${sanitized.domainRules.length} rules, ${sanitized.customGroups.length} custom groups, and ${sanitized.savedWorkspaces.length} workspaces.`;
   } catch (error) {
     statusMessage.textContent = error instanceof Error ? `Import failed: ${error.message}` : "Could not import backup file.";
+  }
+});
+
+syncSettingsCheckbox.addEventListener("change", async () => {
+  await chrome.storage.local.set({ syncSettingsEnabled: syncSettingsCheckbox.checked });
+  if (syncSettingsCheckbox.checked) {
+    try {
+      const result = await chrome.runtime.sendMessage({ type: "sync-push-now" });
+      if (result?.error) throw new Error(result.error);
+      statusMessage.textContent = `Chrome Sync enabled (${result.bytes ?? 0} bytes synced).`;
+    } catch (error) {
+      statusMessage.textContent = error instanceof Error ? error.message : "Could not sync settings.";
+    }
+  } else {
+    statusMessage.textContent = "Chrome Sync disabled. Settings stay local only.";
+  }
+});
+
+document.querySelector("#sync-push-now").addEventListener("click", async () => {
+  try {
+    await chrome.storage.local.set({ syncSettingsEnabled: true });
+    syncSettingsCheckbox.checked = true;
+    const result = await chrome.runtime.sendMessage({ type: "sync-push-now" });
+    if (result?.error) throw new Error(result.error);
+    statusMessage.textContent = `Pushed settings & rules to Chrome Sync (${result.bytes ?? 0} bytes).`;
+  } catch (error) {
+    statusMessage.textContent = error instanceof Error ? error.message : "Could not push to Chrome Sync.";
+  }
+});
+
+document.querySelector("#sync-pull-now").addEventListener("click", async () => {
+  try {
+    const result = await chrome.runtime.sendMessage({ type: "sync-pull-now" });
+    if (result?.error) throw new Error(result.error);
+    if (result?.empty) {
+      statusMessage.textContent = "No synced settings found in your Chrome profile yet.";
+      return;
+    }
+    await loadNewTabSettings();
+    await render();
+    statusMessage.textContent = "Pulled settings & rules from Chrome Sync.";
+  } catch (error) {
+    statusMessage.textContent = error instanceof Error ? error.message : "Could not pull from Chrome Sync.";
+  }
+});
+
+document.querySelector("#reset-settings").addEventListener("click", async () => {
+  if (!window.confirm("Reset all settings, rules, custom groups, and colors back to defaults? Saved workspaces will be kept.")) return;
+  try {
+    const result = await chrome.runtime.sendMessage({ type: "reset-settings" });
+    if (result?.error) throw new Error(result.error);
+    await loadNewTabSettings();
+    await render();
+    statusMessage.textContent = "Settings reset to defaults (saved workspaces preserved).";
+  } catch (error) {
+    statusMessage.textContent = error instanceof Error ? error.message : "Could not reset settings.";
   }
 });
 

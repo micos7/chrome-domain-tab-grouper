@@ -14,15 +14,19 @@ const {
   formatGroupTitle,
   deterministicGroupColor,
   resolveGroupColor,
+  explainGroupTarget,
   resolveGroupTarget,
   normalizeSortMode,
   normalizeNewTabMode,
   normalizeMinTabsPerGroup,
   normalizeGroupOrderMode,
   normalizeUngroupedPosition,
+  workspaceToMarkdown,
   duplicateKeyForUrl,
   selectDuplicateKeeper,
+  buildDefaultSettings,
   buildBackupPayload,
+  buildSyncPayload,
   sanitizeBackupPayload,
   compareGroupEntries,
   isTabEditLockError,
@@ -250,7 +254,13 @@ test("buildBackupPayload and sanitizeBackupPayload round-trip valid data and str
   assert.equal(clean.minTabsPerGroup, 2);
   assert.equal(clean.autoCollapseInactive, true);
   assert.deepEqual(clean.domainRules, [{ domain: "example.com", action: "combine" }]);
-  assert.deepEqual(clean.customGroups, [{ name: "Work", color: "blue", patterns: ["github.com", "linear.app"] }]);
+  assert.deepEqual(clean.customGroups, [{
+    name: "Work",
+    color: "blue",
+    patterns: ["github.com", "linear.app"],
+    sortMode: "",
+    keepExpandedInFocusMode: false
+  }]);
   assert.equal(clean.savedWorkspaces.length, 1);
   assert.equal(clean.savedWorkspaces[0].tabs.length, 1);
   assert.equal(clean.savedWorkspaces[0].groups[0].color, "grey");
@@ -299,4 +309,59 @@ test("duplicateKeyForUrl strips expanded tracking params and prefixes", () => {
   const a = "https://example.com/item?id=5&ttclid=123&pk_campaign=spring&_ga=xyz";
   const b = "https://example.com/item?id=5&hsa_acc=99&gbraid=abc";
   assert.equal(duplicateKeyForUrl(a, "ignore-tracking"), duplicateKeyForUrl(b, "ignore-tracking"));
+});
+
+test("Rule Engine v2 supports mid-path globs, host globs, ports, and title: matchers", () => {
+  assert.ok(patternMatchScore({ url: "https://github.com/my-org/repo/pulls" }, "github.com/*/pulls") > 1000);
+  assert.equal(patternMatchScore({ url: "https://github.com/my-org/repo/issues" }, "github.com/*/pulls"), -1);
+  assert.ok(patternMatchScore({ url: "https://docs.alpha.example.com/guide" }, "docs.*.example.com") > 0);
+  assert.ok(patternMatchScore({ url: "http://localhost:3000/app" }, "localhost:3000") > 100);
+  assert.equal(patternMatchScore({ url: "http://localhost:8080/app" }, "localhost:3000"), -1);
+  assert.ok(patternMatchScore({ url: "https://any.test/x", title: "JIRA-42 Fix bug" }, "title:JIRA") > 500);
+  assert.equal(patternMatchScore({ url: "https://any.test/x", title: "Docs" }, "title:JIRA"), -1);
+});
+
+test("domainFor respects includePortForLocalhost and explainGroupTarget traces priority", () => {
+  assert.equal(domainFor({ url: "http://localhost:3000/app" }, { includePortForLocalhost: true }), "localhost:3000");
+  assert.equal(domainFor({ url: "http://localhost:3000/app" }, { includePortForLocalhost: false }), "localhost");
+
+  const settings = {
+    includePortForLocalhost: true,
+    customGroups: [
+      { name: "PRs", color: "purple", patterns: ["github.com/*/pulls"], sortMode: "title-asc", keepExpandedInFocusMode: true }
+    ]
+  };
+  const trace = explainGroupTarget({ url: "https://github.com/acme/web/pulls", title: "Open PRs" }, settings);
+  assert.equal(trace.matchedBy, "custom");
+  assert.equal(trace.target.key, "PRs");
+  assert.equal(trace.target.sortMode, "title-asc");
+  assert.equal(trace.target.keepExpandedInFocusMode, true);
+});
+
+test("workspaceToMarkdown exports pinned, grouped, and ungrouped tabs cleanly", () => {
+  const md = workspaceToMarkdown({
+    name: "Sprint",
+    savedAt: Date.UTC(2026, 10, 30),
+    groups: [{ key: "g1", title: "Dev", color: "purple", collapsed: false, firstIndex: 1 }],
+    tabs: [
+      { url: "https://mail.google.com", title: "Mail", pinned: true, groupKey: null },
+      { url: "https://github.com/org/repo", title: "Repo [Main]", pinned: false, groupKey: "g1" },
+      { url: "https://example.com", title: "", pinned: false, groupKey: null }
+    ]
+  });
+  assert.match(md, /# Sprint/);
+  assert.match(md, /## Pinned/);
+  assert.match(md, /## Dev/);
+  assert.match(md, /\[Repo \\\[Main\\\]\]\(https:\/\/github\.com\/org\/repo\)/);
+  assert.match(md, /## Ungrouped/);
+});
+
+test("buildSyncPayload and buildDefaultSettings exclude workspaces and round-trip cleanly", () => {
+  const defaults = buildDefaultSettings();
+  assert.equal(defaults.protectManualGroups, true);
+  assert.equal(defaults.badgeMode, "off");
+  const sync = buildSyncPayload({ ...defaults, savedWorkspaces: [{ id: "1", name: "Big", tabs: [] }] });
+  assert.equal("savedWorkspaces" in sync, false);
+  const sanitized = sanitizeBackupPayload(sync);
+  assert.equal(sanitized.protectManualGroups, true);
 });

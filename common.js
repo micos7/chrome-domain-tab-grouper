@@ -35,7 +35,38 @@ const TRACKING_QUERY_PARAMS = new Set([
   "ref", "ref_src", "si", "spm", "irclickid", "cjevent", "icid", "s_cid", "zanpid"
 ]);
 const TRACKING_QUERY_PREFIXES = ["utm_", "hsa_", "pk_", "mtm_", "oly_"];
-const EXPORT_SCHEMA_VERSION = 2;
+const EXPORT_SCHEMA_VERSION = 3;
+const BADGE_MODES = ["off", "tabs", "groups"];
+const DEFAULT_BADGE_MODE = "off";
+const DEFAULT_AUTO_SLEEP_EXCLUDE_DOMAINS = ["mail.google.com", "calendar.google.com", "meet.google.com", "localhost"];
+const SYNC_SETTING_KEYS = [
+  "sortMode",
+  "newTabMode",
+  "minTabsPerGroup",
+  "autoUngroupBelowMin",
+  "regroupOnNavigation",
+  "protectManualGroups",
+  "includePortForLocalhost",
+  "combineSubdomainsByDefault",
+  "autoColorGroups",
+  "titleStyle",
+  "showTabCount",
+  "badgeMode",
+  "groupOrderMode",
+  "ungroupedPosition",
+  "autoCollapseInactive",
+  "keepAudibleGroupsExpanded",
+  "autoSleepMinutes",
+  "autoSleepProtectActiveGroup",
+  "autoSleepOnCollapse",
+  "autoSleepExcludeDomains",
+  "autoSnapshotEnabled",
+  "restoreWorkspacesSleeping",
+  "domainRules",
+  "customGroups",
+  "domainColors",
+  "groupSortModesByTitle"
+];
 const GROUP_COLORS = ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
 const AUTO_GROUP_COLORS = ["blue", "green", "purple", "orange", "cyan", "pink", "yellow", "red"];
 const TAB_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
@@ -67,13 +98,17 @@ const NEW_TAB_URLS = new Set([
   "about:blank"
 ]);
 
-function domainFor(tab) {
+function domainFor(tab, { includePortForLocalhost = false } = {}) {
   if (!tab?.url) return null;
 
   try {
     const url = new URL(tab.url);
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    return url.hostname.toLowerCase().replace(/^www\./, "").replace(/\.$/, "");
+    const host = url.hostname.toLowerCase().replace(/^www\./, "").replace(/\.$/, "");
+    if (includePortForLocalhost && url.port && isIpOrLocalhost(host)) {
+      return `${host}:${url.port}`;
+    }
+    return host;
   } catch {
     return null;
   }
@@ -120,8 +155,13 @@ function normalizedRuleDomain(value) {
 }
 
 function normalizedPattern(value) {
-  let raw = String(value ?? "").trim().toLowerCase();
+  let raw = String(value ?? "").trim();
   if (!raw) return "";
+  if (/^title:/i.test(raw)) {
+    const term = raw.slice(6).trim();
+    return term ? `title:${term}` : "";
+  }
+  raw = raw.toLowerCase();
   raw = raw.replace(/^https?:\/\//, "").replace(/^\*\./, "").replace(/^www\./, "");
   const slashIndex = raw.indexOf("/");
   if (slashIndex < 0) return raw.replace(/\.$/, "");
@@ -131,13 +171,35 @@ function normalizedPattern(value) {
   return host ? `${host}${path}` : "";
 }
 
-function ruleMatches(host, ruleDomain) {
-  return host === ruleDomain || host.endsWith(`.${ruleDomain}`);
+function globToRegExp(glob) {
+  const escaped = glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp(`^${escaped}$`, "i");
 }
 
-function patternMatchScore(tabUrl, pattern) {
+function ruleMatches(host, ruleDomain) {
+  const cleanHost = String(host ?? "").split(":")[0];
+  const cleanRule = String(ruleDomain ?? "").split(":")[0];
+  if (String(ruleDomain ?? "").includes(":")) {
+    return host === ruleDomain;
+  }
+  if (cleanRule.includes("*")) {
+    return globToRegExp(cleanRule).test(cleanHost);
+  }
+  return cleanHost === cleanRule || cleanHost.endsWith(`.${cleanRule}`);
+}
+
+function patternMatchScore(tabOrUrl, pattern) {
   const clean = normalizedPattern(pattern);
   if (!clean) return -1;
+  const tabUrl = typeof tabOrUrl === "string" ? tabOrUrl : tabOrUrl?.url;
+  const tabTitle = typeof tabOrUrl === "string" ? "" : String(tabOrUrl?.title ?? "");
+
+  if (clean.startsWith("title:")) {
+    const term = clean.slice(6).trim().toLowerCase();
+    if (!term || !tabTitle) return -1;
+    return tabTitle.toLowerCase().includes(term) ? 500 + term.length : -1;
+  }
+
   let parsed;
   try {
     parsed = new URL(tabUrl);
@@ -146,14 +208,30 @@ function patternMatchScore(tabUrl, pattern) {
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return -1;
   const host = parsed.hostname.toLowerCase().replace(/^www\./, "").replace(/\.$/, "");
+  const hostWithPort = parsed.port ? `${host}:${parsed.port}` : host;
+
   const slashIndex = clean.indexOf("/");
-  if (slashIndex < 0) {
-    return ruleMatches(host, clean) ? clean.length : -1;
+  const patHostPart = slashIndex < 0 ? clean : clean.slice(0, slashIndex);
+  const patHasPort = patHostPart.includes(":");
+  if (patHasPort) {
+    if (hostWithPort !== patHostPart) return -1;
+  } else if (!ruleMatches(host, patHostPart)) {
+    return -1;
   }
-  const patHost = clean.slice(0, slashIndex);
+
+  if (slashIndex < 0) {
+    return (patHasPort ? 100 : 0) + clean.length;
+  }
+
   const patPath = clean.slice(slashIndex);
-  if (!ruleMatches(host, patHost)) return -1;
   const tabPath = parsed.pathname.toLowerCase();
+  if (patPath.includes("*")) {
+    const pathRegex = globToRegExp(patPath);
+    if (pathRegex.test(tabPath) || pathRegex.test(tabPath.replace(/\/$/, ""))) {
+      return 1000 + clean.length;
+    }
+    return -1;
+  }
   if (patPath === "/" || tabPath === patPath || tabPath.startsWith(`${patPath}/`)) {
     // Path-specific patterns outrank plain domain patterns.
     return 1000 + clean.length;
@@ -229,19 +307,30 @@ function resolveGroupColor(key, baseTitle, settings = {}, customColor = null, ex
   return "grey";
 }
 
-function resolveGroupTarget(tab, settings = {}) {
-  const host = domainFor(tab);
-  if (!host) return null;
+function explainGroupTarget(tab, settings = {}) {
+  const host = domainFor(tab, { includePortForLocalhost: Boolean(settings.includePortForLocalhost) });
+  if (!host) {
+    return { target: null, matchedBy: "non-web", detail: "Not an HTTP/HTTPS URL", score: -1 };
+  }
 
   const rules = settings.domainRules ?? [];
   const exclusions = rules
     .filter((rule) => rule.action === "exclude")
     .map((rule) => normalizedRuleDomain(rule.domain))
     .filter(Boolean);
-  if (exclusions.some((domain) => ruleMatches(host, domain))) return null;
+  const matchedExclusion = exclusions.find((domain) => ruleMatches(host, domain));
+  if (matchedExclusion) {
+    return {
+      target: null,
+      matchedBy: "excluded",
+      detail: `Excluded by domain rule "${matchedExclusion}"`,
+      score: -1
+    };
+  }
 
   const customGroups = settings.customGroups ?? [];
   let bestCustom = null;
+  let bestPattern = "";
   let bestScore = -1;
   for (const custom of customGroups) {
     const name = String(custom?.name ?? "").trim();
@@ -250,10 +339,11 @@ function resolveGroupTarget(tab, settings = {}) {
       ? custom.patterns
       : String(custom.patterns ?? "").split(/[\n,]+/);
     for (const pattern of patterns) {
-      const score = patternMatchScore(tab.url, pattern);
+      const score = patternMatchScore(tab, pattern);
       if (score > bestScore) {
         bestScore = score;
         bestCustom = custom;
+        bestPattern = normalizedPattern(pattern);
       }
     }
   }
@@ -261,10 +351,17 @@ function resolveGroupTarget(tab, settings = {}) {
     const key = bestCustom.name.trim();
     const baseTitle = formatGroupTitle(key, { titleStyle: settings.titleStyle, isCustom: true });
     return {
-      key,
-      baseTitle,
-      color: resolveGroupColor(key, baseTitle, settings, bestCustom.color),
-      isCustom: true
+      target: {
+        key,
+        baseTitle,
+        color: resolveGroupColor(key, baseTitle, settings, bestCustom.color),
+        isCustom: true,
+        sortMode: SORT_MODES.includes(bestCustom.sortMode) ? bestCustom.sortMode : null,
+        keepExpandedInFocusMode: Boolean(bestCustom.keepExpandedInFocusMode)
+      },
+      matchedBy: "custom",
+      detail: `Matched custom group "${key}" via "${bestPattern}" (score ${bestScore})`,
+      score: bestScore
     };
   }
 
@@ -274,14 +371,30 @@ function resolveGroupTarget(tab, settings = {}) {
     .filter(Boolean)
     .sort((a, b) => b.length - a.length);
   const combined = combineRules.find((domain) => ruleMatches(host, domain));
-  const key = combined ?? (settings.combineSubdomainsByDefault ? baseDomainFor(host) : host);
+  const useBase = !combined && Boolean(settings.combineSubdomainsByDefault);
+  const key = combined ?? (useBase ? baseDomainFor(host) : host);
   const baseTitle = formatGroupTitle(key, { titleStyle: settings.titleStyle, isCustom: false });
   return {
-    key,
-    baseTitle,
-    color: resolveGroupColor(key, baseTitle, settings, null),
-    isCustom: false
+    target: {
+      key,
+      baseTitle,
+      color: resolveGroupColor(key, baseTitle, settings, null),
+      isCustom: false,
+      sortMode: null,
+      keepExpandedInFocusMode: false
+    },
+    matchedBy: combined ? "combine" : useBase && key !== host ? "base-domain" : "hostname",
+    detail: combined
+      ? `Combined by rule "${combined}"`
+      : useBase && key !== host
+        ? `Combined automatically to base domain "${key}"`
+        : `Grouped by hostname "${key}"`,
+    score: 0
   };
+}
+
+function resolveGroupTarget(tab, settings = {}) {
+  return explainGroupTarget(tab, settings).target;
 }
 
 function normalizeSortMode(sortMode) {
@@ -312,6 +425,68 @@ function normalizeUngroupedPosition(position) {
 
 function normalizeDuplicateMatchMode(mode) {
   return DUPLICATE_MATCH_MODES.includes(mode) ? mode : DEFAULT_DUPLICATE_MATCH_MODE;
+}
+
+function normalizeBadgeMode(mode) {
+  return BADGE_MODES.includes(mode) ? mode : DEFAULT_BADGE_MODE;
+}
+
+function normalizeAutoSleepMinutes(value) {
+  const num = Number.parseInt(value, 10);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.min(num, 1440);
+}
+
+function normalizeExcludeDomainsList(value) {
+  const items = Array.isArray(value)
+    ? value
+    : String(value ?? "").split(/[\n,]+/);
+  return [...new Set(items.map((item) => normalizedRuleDomain(item)).filter(Boolean))];
+}
+
+function workspaceToMarkdown(workspace) {
+  const lines = [`# ${workspace?.name || "Workspace"}`];
+  const savedAt = workspace?.savedAt ? new Date(workspace.savedAt).toISOString().slice(0, 10) : "";
+  if (savedAt) lines.push(`_Saved ${savedAt} · ${(workspace.tabs ?? []).length} tabs_`);
+  lines.push("");
+
+  const groupsByKey = new Map((workspace?.groups ?? []).map((group) => [String(group.key), group]));
+  const tabsByGroup = new Map();
+  const ungrouped = [];
+  const pinned = [];
+
+  for (const tab of workspace?.tabs ?? []) {
+    if (!tab?.url) continue;
+    if (tab.pinned) {
+      pinned.push(tab);
+    } else if (tab.groupKey !== null && tab.groupKey !== undefined && groupsByKey.has(String(tab.groupKey))) {
+      const key = String(tab.groupKey);
+      const list = tabsByGroup.get(key) ?? [];
+      list.push(tab);
+      tabsByGroup.set(key, list);
+    } else {
+      ungrouped.push(tab);
+    }
+  }
+
+  const formatLink = (tab) => {
+    const label = String(tab.title || tab.url).replace(/[\[\]]/g, "\\$&");
+    return `- [${label}](${tab.url})`;
+  };
+
+  if (pinned.length) {
+    lines.push("## Pinned", ...pinned.map(formatLink), "");
+  }
+  const orderedGroups = [...(workspace?.groups ?? [])].sort((a, b) => (a.firstIndex ?? 0) - (b.firstIndex ?? 0));
+  for (const group of orderedGroups) {
+    const list = tabsByGroup.get(String(group.key)) ?? [];
+    if (!list.length) continue;
+    lines.push(`## ${group.title || "Untitled group"}`, ...list.map(formatLink), "");
+  }
+  if (ungrouped.length) {
+    lines.push("## Ungrouped", ...ungrouped.map(formatLink), "");
+  }
+  return lines.join("\n").trim() + "\n";
 }
 
 function duplicateKeyForUrl(rawUrl, matchMode = DEFAULT_DUPLICATE_MATCH_MODE) {
@@ -356,6 +531,40 @@ function isHttpUrl(value) {
   }
 }
 
+function buildDefaultSettings() {
+  return {
+    newTabSettingsSchemaVersion: 3,
+    sortMode: DEFAULT_SORT_MODE,
+    newTabMode: DEFAULT_NEW_TAB_MODE,
+    autoGroupNewTabs: true,
+    minTabsPerGroup: DEFAULT_MIN_TABS_PER_GROUP,
+    autoUngroupBelowMin: false,
+    regroupOnNavigation: false,
+    protectManualGroups: true,
+    includePortForLocalhost: false,
+    combineSubdomainsByDefault: false,
+    autoColorGroups: false,
+    titleStyle: DEFAULT_TITLE_STYLE,
+    showTabCount: false,
+    badgeMode: DEFAULT_BADGE_MODE,
+    groupOrderMode: DEFAULT_GROUP_ORDER_MODE,
+    ungroupedPosition: DEFAULT_UNGROUPED_POSITION,
+    autoCollapseInactive: false,
+    keepAudibleGroupsExpanded: true,
+    autoSleepMinutes: 0,
+    autoSleepProtectActiveGroup: true,
+    autoSleepOnCollapse: false,
+    autoSleepExcludeDomains: [...DEFAULT_AUTO_SLEEP_EXCLUDE_DOMAINS],
+    autoSnapshotEnabled: false,
+    restoreWorkspacesSleeping: false,
+    syncSettingsEnabled: false,
+    domainRules: [],
+    customGroups: [],
+    domainColors: {},
+    groupSortModesByTitle: {}
+  };
+}
+
 function buildBackupPayload(saved = {}) {
   const newTabMode = normalizeNewTabMode(saved.newTabMode, saved.autoGroupNewTabs, saved.newTabPolicy);
   return {
@@ -367,21 +576,44 @@ function buildBackupPayload(saved = {}) {
       minTabsPerGroup: normalizeMinTabsPerGroup(saved.minTabsPerGroup),
       autoUngroupBelowMin: Boolean(saved.autoUngroupBelowMin),
       regroupOnNavigation: Boolean(saved.regroupOnNavigation),
+      protectManualGroups: saved.protectManualGroups !== false,
+      includePortForLocalhost: Boolean(saved.includePortForLocalhost),
       combineSubdomainsByDefault: Boolean(saved.combineSubdomainsByDefault),
       autoColorGroups: Boolean(saved.autoColorGroups),
       titleStyle: normalizeTitleStyle(saved.titleStyle),
       showTabCount: Boolean(saved.showTabCount),
+      badgeMode: normalizeBadgeMode(saved.badgeMode),
       groupOrderMode: normalizeGroupOrderMode(saved.groupOrderMode),
       ungroupedPosition: normalizeUngroupedPosition(saved.ungroupedPosition),
       autoCollapseInactive: Boolean(saved.autoCollapseInactive),
       keepAudibleGroupsExpanded: saved.keepAudibleGroupsExpanded !== false,
-      protectManualGroups: saved.protectManualGroups !== false
+      autoSleepMinutes: normalizeAutoSleepMinutes(saved.autoSleepMinutes),
+      autoSleepProtectActiveGroup: saved.autoSleepProtectActiveGroup !== false,
+      autoSleepOnCollapse: Boolean(saved.autoSleepOnCollapse),
+      autoSleepExcludeDomains: Array.isArray(saved.autoSleepExcludeDomains)
+        ? normalizeExcludeDomainsList(saved.autoSleepExcludeDomains)
+        : [...DEFAULT_AUTO_SLEEP_EXCLUDE_DOMAINS],
+      autoSnapshotEnabled: Boolean(saved.autoSnapshotEnabled),
+      restoreWorkspacesSleeping: Boolean(saved.restoreWorkspacesSleeping)
     },
     domainRules: Array.isArray(saved.domainRules) ? saved.domainRules : [],
     customGroups: Array.isArray(saved.customGroups) ? saved.customGroups : [],
     domainColors: saved.domainColors && typeof saved.domainColors === "object" ? saved.domainColors : {},
     groupSortModesByTitle: saved.groupSortModesByTitle && typeof saved.groupSortModesByTitle === "object" ? saved.groupSortModesByTitle : {},
     savedWorkspaces: Array.isArray(saved.savedWorkspaces) ? saved.savedWorkspaces : []
+  };
+}
+
+function buildSyncPayload(saved = {}) {
+  const backup = buildBackupPayload(saved);
+  return {
+    syncSchemaVersion: EXPORT_SCHEMA_VERSION,
+    updatedAt: Date.now(),
+    ...backup.settings,
+    domainRules: backup.domainRules,
+    customGroups: backup.customGroups,
+    domainColors: backup.domainColors,
+    groupSortModesByTitle: backup.groupSortModesByTitle
   };
 }
 
@@ -416,7 +648,9 @@ function sanitizeBackupPayload(raw) {
     customGroups.push({
       name,
       color: GROUP_COLORS.includes(custom?.color) ? custom.color : "",
-      patterns
+      patterns,
+      sortMode: SORT_MODES.includes(custom?.sortMode) ? custom.sortMode : "",
+      keepExpandedInFocusMode: Boolean(custom?.keepExpandedInFocusMode)
     });
   }
 
@@ -443,6 +677,7 @@ function sanitizeBackupPayload(raw) {
       .filter((tab) => isHttpUrl(tab?.url))
       .map((tab) => ({
         url: tab.url,
+        title: typeof tab.title === "string" ? tab.title.slice(0, 200) : "",
         pinned: Boolean(tab.pinned),
         active: Boolean(tab.active),
         groupKey: tab.groupKey === null || tab.groupKey === undefined ? null : String(tab.groupKey)
@@ -475,15 +710,25 @@ function sanitizeBackupPayload(raw) {
     minTabsPerGroup: normalizeMinTabsPerGroup(srcSettings.minTabsPerGroup),
     autoUngroupBelowMin: Boolean(srcSettings.autoUngroupBelowMin),
     regroupOnNavigation: Boolean(srcSettings.regroupOnNavigation),
+    protectManualGroups: srcSettings.protectManualGroups !== false,
+    includePortForLocalhost: Boolean(srcSettings.includePortForLocalhost),
     combineSubdomainsByDefault: Boolean(srcSettings.combineSubdomainsByDefault),
     autoColorGroups: Boolean(srcSettings.autoColorGroups),
     titleStyle: normalizeTitleStyle(srcSettings.titleStyle),
     showTabCount: Boolean(srcSettings.showTabCount),
+    badgeMode: normalizeBadgeMode(srcSettings.badgeMode),
     groupOrderMode: normalizeGroupOrderMode(srcSettings.groupOrderMode),
     ungroupedPosition: normalizeUngroupedPosition(srcSettings.ungroupedPosition),
     autoCollapseInactive: Boolean(srcSettings.autoCollapseInactive),
     keepAudibleGroupsExpanded: srcSettings.keepAudibleGroupsExpanded !== false,
-    protectManualGroups: srcSettings.protectManualGroups !== false,
+    autoSleepMinutes: normalizeAutoSleepMinutes(srcSettings.autoSleepMinutes),
+    autoSleepProtectActiveGroup: srcSettings.autoSleepProtectActiveGroup !== false,
+    autoSleepOnCollapse: Boolean(srcSettings.autoSleepOnCollapse),
+    autoSleepExcludeDomains: srcSettings.autoSleepExcludeDomains !== undefined
+      ? normalizeExcludeDomainsList(srcSettings.autoSleepExcludeDomains)
+      : [...DEFAULT_AUTO_SLEEP_EXCLUDE_DOMAINS],
+    autoSnapshotEnabled: Boolean(srcSettings.autoSnapshotEnabled),
+    restoreWorkspacesSleeping: Boolean(srcSettings.restoreWorkspacesSleeping),
     domainRules,
     customGroups,
     domainColors,
@@ -593,6 +838,10 @@ if (typeof module !== "undefined" && module.exports) {
     DEFAULT_UNGROUPED_POSITION,
     DUPLICATE_MATCH_MODES,
     DEFAULT_DUPLICATE_MATCH_MODE,
+    BADGE_MODES,
+    DEFAULT_BADGE_MODE,
+    DEFAULT_AUTO_SLEEP_EXCLUDE_DOMAINS,
+    SYNC_SETTING_KEYS,
     EXPORT_SCHEMA_VERSION,
     GROUP_COLORS,
     AUTO_GROUP_COLORS,
@@ -603,6 +852,7 @@ if (typeof module !== "undefined" && module.exports) {
     baseDomainFor,
     normalizedRuleDomain,
     normalizedPattern,
+    globToRegExp,
     ruleMatches,
     patternMatchScore,
     groupDomainFor,
@@ -611,6 +861,7 @@ if (typeof module !== "undefined" && module.exports) {
     formatGroupTitle,
     deterministicGroupColor,
     resolveGroupColor,
+    explainGroupTarget,
     resolveGroupTarget,
     normalizeSortMode,
     normalizeNewTabMode,
@@ -618,10 +869,16 @@ if (typeof module !== "undefined" && module.exports) {
     normalizeGroupOrderMode,
     normalizeUngroupedPosition,
     normalizeDuplicateMatchMode,
+    normalizeBadgeMode,
+    normalizeAutoSleepMinutes,
+    normalizeExcludeDomainsList,
+    workspaceToMarkdown,
     duplicateKeyForUrl,
     selectDuplicateKeeper,
     isHttpUrl,
+    buildDefaultSettings,
     buildBackupPayload,
+    buildSyncPayload,
     sanitizeBackupPayload,
     compareGroupEntries,
     isTabEditLockError,
