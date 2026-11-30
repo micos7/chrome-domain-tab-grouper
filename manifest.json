@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Domain Tab Grouper",
-  "version": "2.0.0",
-  "description": "Group Chrome tabs by domain or custom rules, sort tab groups, review duplicates, sleep inactive tabs, and save workspaces.",
+  "version": "3.0.0",
+  "description": "Auto-group tabs by domain or rules, manage groups in a Side Panel or Omnibox (tg), auto-sleep idle tabs, and save workspaces.",
   "icons": {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",

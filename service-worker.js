@@ -1,4 +1,8 @@
-importScripts("common.js");
+if (typeof importScripts === "function") {
+  importScripts("common.js");
+} else if (typeof require === "function") {
+  Object.assign(globalThis, require("./common.js"));
+}
 
 const MENU_ID = "group-tabs-by-domain";
 const SORT_GROUP_MENU_ID = "sort-tab-group";
@@ -2554,3 +2558,36 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 });
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    loadSettings,
+    isManagedGroup,
+    sortModeForGroup,
+    resolveManagedGroupIdentity,
+    groupTabsForTarget,
+    groupWindow,
+    ungroupWindow,
+    updateManagedGroupTitles,
+    cleanupSmallGroups,
+    handleSameTabNavigationRegroup,
+    applyAutoCollapse,
+    saveUndoSnapshot,
+    getUndoStack,
+    undoLastWindowAction,
+    sleepInactiveTabs,
+    sleepGroupTabs,
+    runAutoSleepSweep,
+    captureRollingSnapshot,
+    restoreAutoSnapshot,
+    restoreWorkspace,
+    consolidateDomainsIntoWindow,
+    mergeAllWindowsInto,
+    saveGroupAsWorkspace,
+    deduplicateGroup,
+    setAutoGroupPause,
+    isAutoGroupingPaused,
+    applyQuickDomainRule,
+    escapeOmniboxXml
+  };
+}
