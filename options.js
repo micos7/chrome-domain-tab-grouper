@@ -67,7 +67,14 @@ async function readSettings() {
     "ungroupedPosition",
     "autoCollapseInactive",
     "keepAudibleGroupsExpanded",
-    "syncSettingsEnabled"
+    "syncSettingsEnabled",
+    "autoSleepMinutes",
+    "autoSleepProtectActiveGroup",
+    "autoSleepOnCollapse",
+    "autoSleepExcludeDomains",
+    "autoSnapshotEnabled",
+    "restoreWorkspacesSleeping",
+    "autoSnapshots"
   ]);
 }
 
@@ -87,6 +94,13 @@ const ungroupedPositionSelect = document.querySelector("#ungrouped-position");
 const autoCollapseCheckbox = document.querySelector("#auto-collapse-inactive");
 const keepAudibleCheckbox = document.querySelector("#keep-audible-expanded");
 const syncSettingsCheckbox = document.querySelector("#sync-settings-enabled");
+const autoSleepMinutesSelect = document.querySelector("#auto-sleep-minutes");
+const autoSleepProtectCheckbox = document.querySelector("#auto-sleep-protect-active-group");
+const autoSleepOnCollapseCheckbox = document.querySelector("#auto-sleep-on-collapse");
+const autoSleepExcludeInput = document.querySelector("#auto-sleep-exclude-domains");
+const restoreWorkspacesSleepingCheckbox = document.querySelector("#restore-workspaces-sleeping");
+const autoSnapshotEnabledCheckbox = document.querySelector("#auto-snapshot-enabled");
+const snapshotList = document.querySelector("#snapshot-list");
 const ruleFilterInput = document.querySelector("#rule-filter");
 const colorFilterInput = document.querySelector("#color-filter");
 const testUrlInput = document.querySelector("#test-rule-url");
@@ -111,6 +125,15 @@ async function loadNewTabSettings() {
   autoCollapseCheckbox.checked = Boolean(settings.autoCollapseInactive);
   keepAudibleCheckbox.checked = settings.keepAudibleGroupsExpanded !== false;
   syncSettingsCheckbox.checked = Boolean(settings.syncSettingsEnabled);
+  autoSleepMinutesSelect.value = String(normalizeAutoSleepMinutes(settings.autoSleepMinutes));
+  autoSleepProtectCheckbox.checked = settings.autoSleepProtectActiveGroup !== false;
+  autoSleepOnCollapseCheckbox.checked = Boolean(settings.autoSleepOnCollapse);
+  const excludes = settings.autoSleepExcludeDomains !== undefined
+    ? normalizeExcludeDomainsList(settings.autoSleepExcludeDomains)
+    : DEFAULT_AUTO_SLEEP_EXCLUDE_DOMAINS;
+  autoSleepExcludeInput.value = excludes.join(", ");
+  restoreWorkspacesSleepingCheckbox.checked = Boolean(settings.restoreWorkspacesSleeping);
+  autoSnapshotEnabledCheckbox.checked = Boolean(settings.autoSnapshotEnabled);
 }
 
 async function refreshGroups() {
@@ -272,6 +295,35 @@ async function render() {
       await render();
     }));
     colorList.append(row);
+  }
+
+  snapshotList.replaceChildren();
+  for (const snap of settings.autoSnapshots ?? []) {
+    const row = document.createElement("li");
+    const desc = document.createElement("span");
+    const stamp = new Date(snap.savedAt).toLocaleString();
+    desc.textContent = `${stamp} — ${snap.windowCount} window${snap.windowCount === 1 ? "" : "s"}, ${snap.tabCount} tab${snap.tabCount === 1 ? "" : "s"}`;
+    const actions = document.createElement("span");
+    actions.className = "item-actions";
+    const restoreBtn = document.createElement("button");
+    restoreBtn.type = "button";
+    restoreBtn.textContent = "Restore";
+    restoreBtn.addEventListener("click", async () => {
+      try {
+        const result = await chrome.runtime.sendMessage({ type: "restore-auto-snapshot", snapshotId: snap.id });
+        if (result?.error) throw new Error(result.error);
+        statusMessage.textContent = `Restored snapshot (${result.windows} window${result.windows === 1 ? "" : "s"}, ${result.tabs} tabs, sleeping).`;
+      } catch (error) {
+        statusMessage.textContent = error instanceof Error ? error.message : "Could not restore snapshot.";
+      }
+    });
+    actions.append(restoreBtn, addDeleteButton(`snapshot from ${stamp}`, async () => {
+      await chrome.runtime.sendMessage({ type: "delete-auto-snapshot", snapshotId: snap.id });
+      await render();
+      statusMessage.textContent = "Deleted auto-snapshot.";
+    }));
+    row.append(desc, actions);
+    snapshotList.append(row);
   }
 
   await runRuleTest();
@@ -452,6 +504,76 @@ keepAudibleCheckbox.addEventListener("change", async () => {
   statusMessage.textContent = keepAudibleCheckbox.checked
     ? "Groups playing audio will stay expanded in Focus Mode."
     : "Focus Mode will also collapse groups playing audio.";
+});
+
+autoSleepMinutesSelect.addEventListener("change", async () => {
+  const autoSleepMinutes = normalizeAutoSleepMinutes(autoSleepMinutesSelect.value);
+  await chrome.storage.local.set({ autoSleepMinutes });
+  await chrome.runtime.sendMessage({ type: "refresh-alarms" }).catch(() => {});
+  statusMessage.textContent = autoSleepMinutes
+    ? `Auto-sleep enabled: inactive tabs will sleep after ${autoSleepMinutes} minutes.`
+    : "Scheduled auto-sleep disabled.";
+});
+
+autoSleepProtectCheckbox.addEventListener("change", async () => {
+  await chrome.storage.local.set({ autoSleepProtectActiveGroup: autoSleepProtectCheckbox.checked });
+  statusMessage.textContent = autoSleepProtectCheckbox.checked
+    ? "Tabs in your active group will be protected from auto-sleep."
+    : "Inactive tabs in your active group may auto-sleep when idle.";
+});
+
+autoSleepOnCollapseCheckbox.addEventListener("change", async () => {
+  await chrome.storage.local.set({ autoSleepOnCollapse: autoSleepOnCollapseCheckbox.checked });
+  statusMessage.textContent = autoSleepOnCollapseCheckbox.checked
+    ? "Collapsing a group will automatically sleep its eligible tabs."
+    : "Collapsing a group will keep its tabs loaded.";
+});
+
+autoSleepExcludeInput.addEventListener("change", async () => {
+  const autoSleepExcludeDomains = normalizeExcludeDomainsList(autoSleepExcludeInput.value);
+  autoSleepExcludeInput.value = autoSleepExcludeDomains.join(", ");
+  await chrome.storage.local.set({ autoSleepExcludeDomains });
+  statusMessage.textContent = `Saved ${autoSleepExcludeDomains.length} never-sleep domain${autoSleepExcludeDomains.length === 1 ? "" : "s"}.`;
+});
+
+restoreWorkspacesSleepingCheckbox.addEventListener("change", async () => {
+  await chrome.storage.local.set({ restoreWorkspacesSleeping: restoreWorkspacesSleepingCheckbox.checked });
+  statusMessage.textContent = restoreWorkspacesSleepingCheckbox.checked
+    ? "Workspaces will restore inactive tabs in sleeping state by default."
+    : "Workspaces will load all tabs immediately on restore.";
+});
+
+autoSnapshotEnabledCheckbox.addEventListener("change", async () => {
+  await chrome.storage.local.set({ autoSnapshotEnabled: autoSnapshotEnabledCheckbox.checked });
+  await chrome.runtime.sendMessage({ type: "refresh-alarms" }).catch(() => {});
+  statusMessage.textContent = autoSnapshotEnabledCheckbox.checked
+    ? "Rolling auto-snapshots enabled (every 30 minutes, keeping last 5)."
+    : "Rolling auto-snapshots disabled.";
+});
+
+document.querySelector("#capture-snapshot-now").addEventListener("click", async () => {
+  try {
+    const result = await chrome.runtime.sendMessage({ type: "capture-auto-snapshot" });
+    if (result?.error) throw new Error(result.error);
+    await render();
+    statusMessage.textContent = result?.saved
+      ? `Saved snapshot (${result.snapshot.windowCount} window${result.snapshot.windowCount === 1 ? "" : "s"}, ${result.snapshot.tabCount} tabs).`
+      : result?.reason || "No restorable tabs open.";
+  } catch (error) {
+    statusMessage.textContent = error instanceof Error ? error.message : "Could not capture snapshot.";
+  }
+});
+
+document.querySelector("#run-sleep-sweep-now").addEventListener("click", async () => {
+  try {
+    const result = await chrome.runtime.sendMessage({ type: "run-auto-sleep-now" });
+    if (result?.error) throw new Error(result.error);
+    statusMessage.textContent = result.slept
+      ? `Auto-sleep sweep put ${result.slept} idle tab${result.slept === 1 ? "" : "s"} to sleep.`
+      : "No idle tabs exceeded the auto-sleep threshold.";
+  } catch (error) {
+    statusMessage.textContent = error instanceof Error ? error.message : "Could not run auto-sleep sweep.";
+  }
 });
 
 async function saveCustomGroup(name, patterns, color, sortMode = "", keepExpandedInFocusMode = false) {

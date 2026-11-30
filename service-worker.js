@@ -4,6 +4,12 @@ const MENU_ID = "group-tabs-by-domain";
 const SORT_GROUP_MENU_ID = "sort-tab-group";
 const SORT_GROUP_ITEM_PREFIX = "sort-tab-group-";
 const MAX_MANAGED_DOMAINS = 250;
+const MAX_UNDO_DEPTH = 8;
+const MAX_AUTO_SNAPSHOTS = 5;
+const ALARM_AUTO_SLEEP = "auto-sleep-inactive";
+const ALARM_AUTO_SNAPSHOT = "auto-snapshot-windows";
+const ALARM_RESUME_PAUSE = "resume-auto-group-pause";
+const groupCollapsedState = new Map();
 let metadataQueue = Promise.resolve();
 let newTabSettingsMigration = null;
 const automaticGroupingInProgress = new Set();
@@ -239,12 +245,22 @@ function ensureNewTabSettings() {
 }
 
 async function ensureMetadata() {
-  const saved = await chrome.storage.local.get(["tabOpenOrder", "tabRecentOrder", "tabOpenUrl", "nextTabOrder", "nextTabOpenOrder", "nextTabRecentOrder"]);
+  const saved = await chrome.storage.local.get([
+    "tabOpenOrder",
+    "tabRecentOrder",
+    "tabOpenUrl",
+    "tabLastActiveAt",
+    "nextTabOrder",
+    "nextTabOpenOrder",
+    "nextTabRecentOrder"
+  ]);
   let order = saved.tabOpenOrder;
   let recent = saved.tabRecentOrder;
   const openUrl = saved.tabOpenUrl ?? {};
+  const lastActiveAt = saved.tabLastActiveAt ?? {};
   let changed = false;
   let currentTabs = null;
+  const now = Date.now();
 
   if (!order) {
     currentTabs = await chrome.tabs.query({});
@@ -254,16 +270,18 @@ async function ensureMetadata() {
       if (tab.id === undefined) continue;
       order[tab.id] = ++sequence;
       if (tab.url) openUrl[tab.id] = tab.url;
+      if (lastActiveAt[tab.id] === undefined) lastActiveAt[tab.id] = tab.lastAccessed ?? now;
     }
     changed = true;
   }
 
   recent ??= { ...order };
-  if (!saved.tabOpenUrl) {
+  if (!saved.tabOpenUrl || !saved.tabLastActiveAt) {
     currentTabs ??= await chrome.tabs.query({});
     for (const tab of currentTabs) {
       if (tab.id === undefined) continue;
       if (tab.url) openUrl[tab.id] = tab.url;
+      if (lastActiveAt[tab.id] === undefined) lastActiveAt[tab.id] = tab.lastAccessed ?? now;
     }
     changed = true;
   }
@@ -275,8 +293,8 @@ async function ensureMetadata() {
   );
   const highestRecentOrder = Math.max(0, ...Object.values(recent).map((value) => Number(value) || 0));
   const nextTabRecentOrder = Math.max(Number(saved.nextTabRecentOrder) || 0, highestRecentOrder);
-  const initialized = { tabOpenOrder: order, tabRecentOrder: recent, nextTabOrder, nextTabRecentOrder };
-  if (!saved.tabRecentOrder || saved.nextTabOrder !== nextTabOrder || saved.nextTabRecentOrder !== nextTabRecentOrder) changed = true;
+  const initialized = { tabOpenOrder: order, tabRecentOrder: recent, tabLastActiveAt: lastActiveAt, nextTabOrder, nextTabRecentOrder };
+  if (!saved.tabRecentOrder || !saved.tabLastActiveAt || saved.nextTabOrder !== nextTabOrder || saved.nextTabRecentOrder !== nextTabRecentOrder) changed = true;
   if (changed || !saved.tabOpenUrl) {
     await chrome.storage.local.set({ ...initialized, tabOpenUrl: openUrl });
   }
@@ -548,28 +566,32 @@ async function processNewTab(tabId, createdFromTabId = undefined) {
 
 async function recordTabOpened(tabId, url = null) {
   await ensureMetadata();
-  const saved = await chrome.storage.local.get(["tabOpenOrder", "tabRecentOrder", "tabOpenUrl", "nextTabOrder"]);
+  const saved = await chrome.storage.local.get(["tabOpenOrder", "tabRecentOrder", "tabOpenUrl", "tabLastActiveAt", "nextTabOrder"]);
   const order = saved.tabOpenOrder ?? {};
   const recent = saved.tabRecentOrder ?? {};
   const openUrl = saved.tabOpenUrl ?? {};
+  const lastActiveAt = saved.tabLastActiveAt ?? {};
   let next = Number(saved.nextTabOrder) || 0;
   if (order[tabId] === undefined) {
     next += 1;
     order[tabId] = next;
     recent[tabId] = next;
   }
+  if (lastActiveAt[tabId] === undefined) lastActiveAt[tabId] = Date.now();
   if (url) openUrl[tabId] = url;
-  await chrome.storage.local.set({ tabOpenOrder: order, tabRecentOrder: recent, tabOpenUrl: openUrl, nextTabOrder: next });
+  await chrome.storage.local.set({ tabOpenOrder: order, tabRecentOrder: recent, tabOpenUrl: openUrl, tabLastActiveAt: lastActiveAt, nextTabOrder: next });
 }
 
 async function recordTabActivated(tabId) {
   await ensureMetadata();
-  const saved = await chrome.storage.local.get(["tabOpenOrder", "tabRecentOrder", "nextTabRecentOrder"]);
+  const saved = await chrome.storage.local.get(["tabOpenOrder", "tabRecentOrder", "tabLastActiveAt", "nextTabRecentOrder"]);
   const order = saved.tabOpenOrder ?? {};
   const recent = saved.tabRecentOrder ?? {};
+  const lastActiveAt = saved.tabLastActiveAt ?? {};
   const next = (Number(saved.nextTabRecentOrder) || 0) + 1;
   recent[tabId] = next;
-  await chrome.storage.local.set({ tabOpenOrder: order, tabRecentOrder: recent, nextTabRecentOrder: next });
+  lastActiveAt[tabId] = Date.now();
+  await chrome.storage.local.set({ tabOpenOrder: order, tabRecentOrder: recent, tabLastActiveAt: lastActiveAt, nextTabRecentOrder: next });
 }
 
 async function groupTabsForTarget(windowId, target, settings = null, {
@@ -782,9 +804,14 @@ async function saveUndoSnapshot(windowId, action) {
       chrome.tabs.query({ windowId }),
       chrome.tabGroups.query({ windowId })
     ]);
-    const saved = await chrome.storage.session.get("undoSnapshots");
-    const undoSnapshots = saved.undoSnapshots ?? {};
-    undoSnapshots[windowId] = {
+    const saved = await chrome.storage.session.get(["undoStacks", "undoSnapshots"]);
+    const undoStacks = saved.undoStacks ?? {};
+    const existingStack = Array.isArray(undoStacks[windowId])
+      ? [...undoStacks[windowId]]
+      : saved.undoSnapshots?.[windowId]
+        ? [saved.undoSnapshots[windowId]]
+        : [];
+    existingStack.push({
       windowId,
       action,
       savedAt: Date.now(),
@@ -803,25 +830,34 @@ async function saveUndoSnapshot(windowId, action) {
           pinned: Boolean(tab.pinned),
           groupId: tab.groupId
         }))
-    };
-    await chrome.storage.session.set({ undoSnapshots });
+    });
+    undoStacks[windowId] = existingStack.slice(-MAX_UNDO_DEPTH);
+    await chrome.storage.session.set({ undoStacks });
   } catch (error) {
     console.warn("Could not save undo snapshot", error);
   }
 }
 
-async function getUndoSnapshot(windowId) {
-  if (!chrome.storage.session) return null;
+async function getUndoStack(windowId) {
+  if (!chrome.storage.session) return [];
   try {
-    const saved = await chrome.storage.session.get("undoSnapshots");
-    return saved.undoSnapshots?.[windowId] ?? null;
+    const saved = await chrome.storage.session.get(["undoStacks", "undoSnapshots"]);
+    if (Array.isArray(saved.undoStacks?.[windowId])) return saved.undoStacks[windowId];
+    if (saved.undoSnapshots?.[windowId]) return [saved.undoSnapshots[windowId]];
+    return [];
   } catch {
-    return null;
+    return [];
   }
 }
 
+async function getUndoSnapshot(windowId) {
+  const stack = await getUndoStack(windowId);
+  return stack.length ? stack[stack.length - 1] : null;
+}
+
 async function undoLastWindowAction(windowId) {
-  const snapshot = await getUndoSnapshot(windowId);
+  const stack = await getUndoStack(windowId);
+  const snapshot = stack.pop();
   if (!snapshot) throw new Error("Nothing to undo in this window.");
 
   await setSessionWindowFlag("undoInProgressWindowIds", windowId, true);
@@ -868,12 +904,19 @@ async function undoLastWindowAction(windowId) {
     }
 
     if (chrome.storage.session) {
-      const saved = await chrome.storage.session.get("undoSnapshots");
-      const undoSnapshots = saved.undoSnapshots ?? {};
-      delete undoSnapshots[windowId];
-      await chrome.storage.session.set({ undoSnapshots });
+      const saved = await chrome.storage.session.get(["undoStacks", "undoSnapshots"]);
+      const undoStacks = saved.undoStacks ?? {};
+      if (stack.length) undoStacks[windowId] = stack;
+      else delete undoStacks[windowId];
+      const updates = { undoStacks };
+      if (saved.undoSnapshots?.[windowId]) {
+        const undoSnapshots = { ...saved.undoSnapshots };
+        delete undoSnapshots[windowId];
+        updates.undoSnapshots = undoSnapshots;
+      }
+      await chrome.storage.session.set(updates);
     }
-    return { action: snapshot.action };
+    return { action: snapshot.action, remaining: stack.length };
   } finally {
     await setSessionWindowFlag("undoInProgressWindowIds", windowId, false);
   }
@@ -900,7 +943,15 @@ async function toggleCollapseWindow(windowId) {
   return { count: groups.length, collapsed: shouldCollapse };
 }
 
-async function sleepInactiveTabs(windowId) {
+function isSleepExcludedTab(tab, excludeDomains = []) {
+  const host = domainFor(tab);
+  if (!host) return false;
+  return excludeDomains.some((rule) => ruleMatches(host, rule));
+}
+
+async function sleepInactiveTabs(windowId, { excludeDomains = null } = {}) {
+  const settings = excludeDomains === null ? await loadSettings() : null;
+  const protectedDomains = excludeDomains ?? settings.autoSleepExcludeDomains ?? [];
   const [tabs, groups] = await Promise.all([
     chrome.tabs.query({ windowId }),
     chrome.tabGroups.query({ windowId })
@@ -913,6 +964,7 @@ async function sleepInactiveTabs(windowId) {
     if (tab.id === undefined || tab.active || tab.pinned || tab.audible || tab.discarded) return false;
     if (tab.autoDiscardable === false) return false;
     if (activeGroupId >= 0 && tab.groupId === activeGroupId && !collapsedGroupIds.has(tab.groupId)) return false;
+    if (isSleepExcludedTab(tab, protectedDomains)) return false;
     return true;
   });
 
@@ -926,6 +978,163 @@ async function sleepInactiveTabs(windowId) {
     }
   }
   return { slept };
+}
+
+async function sleepGroupTabs(groupId, { excludeDomains = null } = {}) {
+  const settings = excludeDomains === null ? await loadSettings() : null;
+  const protectedDomains = excludeDomains ?? settings.autoSleepExcludeDomains ?? [];
+  const tabs = await chrome.tabs.query({ groupId });
+  let slept = 0;
+  for (const tab of tabs) {
+    if (tab.id === undefined || tab.active || tab.pinned || tab.audible || tab.discarded) continue;
+    if (tab.autoDiscardable === false) continue;
+    if (isSleepExcludedTab(tab, protectedDomains)) continue;
+    try {
+      const discarded = await chrome.tabs.discard(tab.id);
+      if (discarded) slept += 1;
+    } catch {
+      // Skip protected tabs.
+    }
+  }
+  return { slept };
+}
+
+async function runAutoSleepSweep(now = Date.now()) {
+  const settings = await loadSettings();
+  if (!settings.autoSleepMinutes || settings.autoSleepMinutes <= 0) return { slept: 0 };
+  const cutoff = now - settings.autoSleepMinutes * 60 * 1000;
+  const [windows, stored] = await Promise.all([
+    chrome.windows.getAll({ windowTypes: ["normal"] }),
+    chrome.storage.local.get("tabLastActiveAt")
+  ]);
+  const lastActiveAt = stored.tabLastActiveAt ?? {};
+  let totalSlept = 0;
+
+  for (const win of windows) {
+    if (win.id === undefined) continue;
+    const tabs = await chrome.tabs.query({ windowId: win.id });
+    const activeTab = tabs.find((tab) => tab.active);
+    const activeGroupId = activeTab?.groupId ?? -1;
+
+    for (const tab of tabs) {
+      if (tab.id === undefined || tab.active || tab.pinned || tab.audible || tab.discarded) continue;
+      if (tab.autoDiscardable === false) continue;
+      if (settings.autoSleepProtectActiveGroup && activeGroupId >= 0 && tab.groupId === activeGroupId) continue;
+      if (isSleepExcludedTab(tab, settings.autoSleepExcludeDomains)) continue;
+      const lastSeen = Number(lastActiveAt[tab.id]) || Number(tab.lastAccessed) || now;
+      if (lastSeen > cutoff) continue;
+      try {
+        const discarded = await chrome.tabs.discard(tab.id);
+        if (discarded) totalSlept += 1;
+      } catch {
+        // Skip non-discardable tabs.
+      }
+    }
+  }
+  return { slept: totalSlept };
+}
+
+async function captureWindowSnapshotData(windowId) {
+  const [tabs, groups] = await Promise.all([
+    chrome.tabs.query({ windowId }),
+    chrome.tabGroups.query({ windowId })
+  ]);
+  const groupById = new Map(groups.map((group) => [group.id, group]));
+  const supportedTabs = tabs
+    .filter((tab) => isHttpUrl(tab.url || tab.pendingUrl))
+    .sort((a, b) => a.index - b.index);
+  const savedGroups = new Map();
+  const savedTabs = supportedTabs.map((tab, index) => {
+    const group = tab.groupId >= 0 ? groupById.get(tab.groupId) : null;
+    const groupKey = group ? String(group.id) : null;
+    if (group && !savedGroups.has(groupKey)) {
+      savedGroups.set(groupKey, {
+        key: groupKey,
+        title: group.title ?? "",
+        color: group.color ?? "grey",
+        collapsed: Boolean(group.collapsed),
+        firstIndex: index
+      });
+    }
+    return {
+      url: tab.url || tab.pendingUrl,
+      title: String(tab.title ?? "").slice(0, 200),
+      pinned: Boolean(tab.pinned),
+      active: Boolean(tab.active),
+      groupKey
+    };
+  });
+  return {
+    tabs: savedTabs,
+    groups: [...savedGroups.values()],
+    skipped: tabs.length - supportedTabs.length
+  };
+}
+
+async function captureRollingSnapshot({ force = false } = {}) {
+  const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
+  const capturedWindows = [];
+  let totalTabs = 0;
+  for (const win of windows) {
+    if (win.id === undefined || win.incognito) continue;
+    const snap = await captureWindowSnapshotData(win.id);
+    if (!snap.tabs.length) continue;
+    capturedWindows.push(snap);
+    totalTabs += snap.tabs.length;
+  }
+  if (!capturedWindows.length) return { saved: false, reason: "No restorable tabs open." };
+
+  const signature = JSON.stringify(capturedWindows.map((w) => ({
+    tabs: w.tabs.map((t) => [t.url, t.pinned, t.groupKey]),
+    groups: w.groups.map((g) => [g.title, g.color, g.collapsed])
+  })));
+  const stored = await chrome.storage.local.get("autoSnapshots");
+  const snapshots = Array.isArray(stored.autoSnapshots) ? stored.autoSnapshots : [];
+  if (!force && snapshots.length && snapshots[0].signature === signature) {
+    return { saved: false, unchanged: true };
+  }
+
+  const entry = {
+    id: `snap-${Date.now()}`,
+    savedAt: Date.now(),
+    windowCount: capturedWindows.length,
+    tabCount: totalTabs,
+    signature,
+    windows: capturedWindows
+  };
+  const next = [entry, ...snapshots].slice(0, MAX_AUTO_SNAPSHOTS);
+  await chrome.storage.local.set({ autoSnapshots: next });
+  return { saved: true, snapshot: entry };
+}
+
+async function restoreAutoSnapshot(snapshotId) {
+  const stored = await chrome.storage.local.get("autoSnapshots");
+  const snapshots = Array.isArray(stored.autoSnapshots) ? stored.autoSnapshots : [];
+  const snapshot = snapshots.find((item) => item.id === snapshotId);
+  if (!snapshot || !snapshot.windows?.length) {
+    throw new Error("Auto-snapshot not found or empty.");
+  }
+  let restoredWindows = 0;
+  for (const winData of snapshot.windows) {
+    await restoreWorkspace({ name: "Auto-snapshot", ...winData }, { sleepInactive: true });
+    restoredWindows += 1;
+  }
+  return { windows: restoredWindows, tabs: snapshot.tabCount };
+}
+
+async function ensureAlarms() {
+  if (!chrome.alarms) return;
+  const settings = await loadSettings();
+  if (settings.autoSleepMinutes > 0) {
+    await chrome.alarms.create(ALARM_AUTO_SLEEP, { periodInMinutes: 5 });
+  } else {
+    await chrome.alarms.clear(ALARM_AUTO_SLEEP);
+  }
+  if (settings.autoSnapshotEnabled) {
+    await chrome.alarms.create(ALARM_AUTO_SNAPSHOT, { periodInMinutes: 30 });
+  } else {
+    await chrome.alarms.clear(ALARM_AUTO_SNAPSHOT);
+  }
 }
 
 async function groupWindow(windowId, { recordUndo = true } = {}) {
@@ -1105,9 +1314,11 @@ async function sortAllGroups() {
   }
 }
 
-async function restoreWorkspace(workspace, { targetWindowId = null } = {}) {
+async function restoreWorkspace(workspace, { targetWindowId = null, sleepInactive = null } = {}) {
   const tabsToRestore = (workspace.tabs ?? []).filter((tab) => isHttpUrl(tab.url));
   if (!tabsToRestore.length) throw new Error("This workspace has no restorable web tabs.");
+  const settings = await loadSettings();
+  const shouldSleep = sleepInactive === null ? Boolean(settings.restoreWorkspacesSleeping) : Boolean(sleepInactive);
 
   let windowId;
   const createdNewWindow = targetWindowId === null || targetWindowId === undefined;
@@ -1199,7 +1410,24 @@ async function restoreWorkspace(workspace, { targetWindowId = null } = {}) {
       await withTabEditRetry(() => chrome.tabGroups.update(group.groupId, { collapsed: group.collapsed }));
     }
 
-    return { skipped: (workspace.tabs?.length ?? 0) - tabsToRestore.length + failedTabs, merged: !createdNewWindow };
+    let slept = 0;
+    if (shouldSleep) {
+      for (const { savedTab, created } of createdEntries) {
+        if (created.id === activeEntry.created.id || savedTab.pinned) continue;
+        try {
+          const discarded = await chrome.tabs.discard(created.id);
+          if (discarded) slept += 1;
+        } catch {
+          // Ignore tabs not yet discardable.
+        }
+      }
+    }
+
+    return {
+      skipped: (workspace.tabs?.length ?? 0) - tabsToRestore.length + failedTabs,
+      merged: !createdNewWindow,
+      slept
+    };
   } catch (error) {
     if (createdNewWindow && windowId !== undefined) await chrome.windows.remove(windowId).catch(() => {});
     throw error;
@@ -1275,11 +1503,13 @@ chrome.runtime.onInstalled.addListener(() => {
   createContextMenus();
   ensureMetadata();
   ensureNewTabSettings();
+  ensureAlarms();
 });
 
 chrome.runtime.onStartup.addListener(() => {
   startupRestoreInProgress = true;
   createContextMenus();
+  ensureAlarms();
   enqueueMetadata(async () => {
     try {
       const tabs = await chrome.tabs.query({});
@@ -1315,6 +1545,12 @@ chrome.windows.onRemoved?.addListener((windowId) => {
       delete next[windowId];
       updates.undoSnapshots = next;
     }
+    const stackSaved = await chrome.storage.session.get("undoStacks");
+    if (stackSaved.undoStacks && stackSaved.undoStacks[windowId] !== undefined) {
+      const next = { ...stackSaved.undoStacks };
+      delete next[windowId];
+      updates.undoStacks = next;
+    }
     if ((saved.workspaceRestoreWindowIds ?? []).includes(windowId)) {
       updates.workspaceRestoreWindowIds = saved.workspaceRestoreWindowIds.filter((id) => id !== windowId);
     }
@@ -1329,10 +1565,11 @@ chrome.tabs.onReplaced?.addListener((addedTabId, removedTabId) => {
   const wasPending = pendingNewTabIds.delete(removedTabId);
   if (wasPending) pendingNewTabIds.add(addedTabId);
   enqueueMetadata(async () => {
-    const saved = await chrome.storage.local.get(["tabOpenOrder", "tabRecentOrder", "tabOpenUrl"]);
+    const saved = await chrome.storage.local.get(["tabOpenOrder", "tabRecentOrder", "tabOpenUrl", "tabLastActiveAt"]);
     const order = saved.tabOpenOrder ?? {};
     const recent = saved.tabRecentOrder ?? {};
     const openUrl = saved.tabOpenUrl ?? {};
+    const lastActiveAt = saved.tabLastActiveAt ?? {};
     if (order[removedTabId] !== undefined) {
       order[addedTabId] = order[removedTabId];
       delete order[removedTabId];
@@ -1345,7 +1582,11 @@ chrome.tabs.onReplaced?.addListener((addedTabId, removedTabId) => {
       openUrl[addedTabId] = openUrl[removedTabId];
       delete openUrl[removedTabId];
     }
-    await chrome.storage.local.set({ tabOpenOrder: order, tabRecentOrder: recent, tabOpenUrl: openUrl });
+    if (lastActiveAt[removedTabId] !== undefined) {
+      lastActiveAt[addedTabId] = lastActiveAt[removedTabId];
+      delete lastActiveAt[removedTabId];
+    }
+    await chrome.storage.local.set({ tabOpenOrder: order, tabRecentOrder: recent, tabOpenUrl: openUrl, tabLastActiveAt: lastActiveAt });
     if (wasPending) {
       await clearPendingNewTab(removedTabId);
       await persistPendingNewTab(addedTabId);
@@ -1433,14 +1674,16 @@ chrome.tabs.onRemoved.addListener((tabId, removeInfo) => {
   }
   enqueueMetadata(async () => {
     await clearPendingNewTab(tabId);
-    const saved = await chrome.storage.local.get(["tabOpenOrder", "tabRecentOrder", "tabOpenUrl"]);
+    const saved = await chrome.storage.local.get(["tabOpenOrder", "tabRecentOrder", "tabOpenUrl", "tabLastActiveAt"]);
     const order = saved.tabOpenOrder ?? {};
     const recent = saved.tabRecentOrder ?? {};
     const openUrl = saved.tabOpenUrl ?? {};
+    const lastActiveAt = saved.tabLastActiveAt ?? {};
     delete order[tabId];
     delete recent[tabId];
     delete openUrl[tabId];
-    await chrome.storage.local.set({ tabOpenOrder: order, tabRecentOrder: recent, tabOpenUrl: openUrl });
+    delete lastActiveAt[tabId];
+    await chrome.storage.local.set({ tabOpenOrder: order, tabRecentOrder: recent, tabOpenUrl: openUrl, tabLastActiveAt: lastActiveAt });
     if (removeInfo.windowId !== undefined) {
       await cleanupSmallGroups(removeInfo.windowId);
     }
@@ -1522,19 +1765,39 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 });
 
 chrome.tabGroups.onUpdated.addListener((group) => {
+  const wasCollapsed = groupCollapsedState.get(group.id) ?? false;
+  groupCollapsedState.set(group.id, Boolean(group.collapsed));
   enqueueMetadata(async () => {
-    const saved = await chrome.storage.local.get(["groupSortModes", "groupSortModesByTitle"]);
+    const saved = await chrome.storage.local.get(["groupSortModes", "groupSortModesByTitle", "autoSleepOnCollapse", "autoSleepExcludeDomains"]);
     const groupSortModes = saved.groupSortModes ?? {};
     const groupSortModesByTitle = saved.groupSortModesByTitle ?? {};
     const preference = groupSortModes[group.id];
-    if (!preference || typeof preference !== "object") return;
-    const nextTitle = stripTabCountSuffix(group.title ?? "");
-    if (nextTitle && nextTitle !== stripTabCountSuffix(preference.title)) {
-      groupSortModesByTitle[nextTitle] = preference.mode;
+    if (preference && typeof preference === "object") {
+      const nextTitle = stripTabCountSuffix(group.title ?? "");
+      if (nextTitle && nextTitle !== stripTabCountSuffix(preference.title)) {
+        groupSortModesByTitle[nextTitle] = preference.mode;
+      }
+      groupSortModes[group.id] = { ...preference, title: nextTitle, color: group.color };
+      await chrome.storage.local.set({ groupSortModes, groupSortModesByTitle });
     }
-    groupSortModes[group.id] = { ...preference, title: nextTitle, color: group.color };
-    await chrome.storage.local.set({ groupSortModes, groupSortModesByTitle });
+    if (group.collapsed && !wasCollapsed && saved.autoSleepOnCollapse) {
+      const excludeDomains = saved.autoSleepExcludeDomains !== undefined
+        ? normalizeExcludeDomainsList(saved.autoSleepExcludeDomains)
+        : DEFAULT_AUTO_SLEEP_EXCLUDE_DOMAINS;
+      await sleepGroupTabs(group.id, { excludeDomains }).catch(() => {});
+    }
   });
+});
+
+chrome.alarms?.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === ALARM_AUTO_SLEEP) {
+    await runAutoSleepSweep().catch((error) => console.warn("Auto-sleep sweep failed", error));
+  } else if (alarm.name === ALARM_AUTO_SNAPSHOT) {
+    await captureRollingSnapshot().catch((error) => console.warn("Auto-snapshot failed", error));
+  } else if (alarm.name === ALARM_RESUME_PAUSE) {
+    await chrome.storage.local.set({ autoGroupPausedUntil: 0 });
+    await flashBadge("▶", "#1e8e3e");
+  }
 });
 
 chrome.commands.onCommand.addListener(async (command) => {
@@ -1578,8 +1841,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
   if (message?.type === "get-undo-state") {
-    getUndoSnapshot(message.windowId)
-      .then((snapshot) => sendResponse({ available: Boolean(snapshot), action: snapshot?.action ?? null }))
+    getUndoStack(message.windowId)
+      .then((stack) => {
+        const latest = stack.length ? stack[stack.length - 1] : null;
+        sendResponse({ available: Boolean(latest), count: stack.length, action: latest?.action ?? null });
+      })
       .catch((error) => sendResponse({ error: error.message }));
     return true;
   }
@@ -1615,9 +1881,41 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
   if (message?.type === "restore-workspace") {
-    restoreWorkspace(message.workspace, { targetWindowId: message.targetWindowId ?? null })
+    restoreWorkspace(message.workspace, {
+      targetWindowId: message.targetWindowId ?? null,
+      sleepInactive: message.sleepInactive ?? null
+    })
       .then((result) => sendResponse(result))
       .catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "sleep-group") {
+    sleepGroupTabs(message.groupId).then((result) => sendResponse(result)).catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "refresh-alarms") {
+    ensureAlarms().then(() => sendResponse({ ok: true })).catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "run-auto-sleep-now") {
+    runAutoSleepSweep().then((result) => sendResponse(result)).catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "capture-auto-snapshot") {
+    captureRollingSnapshot({ force: true }).then((result) => sendResponse(result)).catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "restore-auto-snapshot") {
+    restoreAutoSnapshot(message.snapshotId).then((result) => sendResponse(result)).catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "delete-auto-snapshot") {
+    (async () => {
+      const stored = await chrome.storage.local.get("autoSnapshots");
+      const next = (stored.autoSnapshots ?? []).filter((item) => item.id !== message.snapshotId);
+      await chrome.storage.local.set({ autoSnapshots: next });
+      sendResponse({ ok: true });
+    })().catch((error) => sendResponse({ error: error.message }));
     return true;
   }
   if (message?.type === "sync-push-now") {

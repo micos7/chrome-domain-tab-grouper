@@ -16,6 +16,7 @@
           <a href="#sec-custom-groups">Custom named groups</a>
           <a href="#sec-tester">Rule tester</a>
           <a href="#sec-domain-rules">Domain rules &amp; colors</a>
+          <a href="#sec-memory">Memory &amp; snapshots</a>
           <a href="#sec-backup">Backup &amp; sync</a>
         </nav>
         <p id="status" role="status" aria-live="polite"></p>
@@ -227,6 +228,49 @@
             <input id="color-filter" type="search" placeholder="Filter domain colors…" aria-label="Filter domain colors">
           </div>
           <ul id="color-list"></ul>
+        </section>
+
+        <section id="sec-memory">
+          <h2>Memory saver &amp; auto-snapshots</h2>
+          <p>Automatically discard inactive tabs to free RAM and keep rolling crash-recovery snapshots of your open windows.</p>
+          <div class="field-row">
+            <label for="auto-sleep-minutes">Auto-sleep inactive tabs after
+              <select id="auto-sleep-minutes">
+                <option value="0">Off (manual Sleep only)</option>
+                <option value="15">15 minutes</option>
+                <option value="30">30 minutes</option>
+                <option value="60">1 hour</option>
+                <option value="120">2 hours</option>
+                <option value="240">4 hours</option>
+              </select>
+            </label>
+          </div>
+          <label class="checkbox-label">
+            <input id="auto-sleep-protect-active-group" type="checkbox">
+            Never auto-sleep tabs inside the active tab group
+          </label>
+          <label class="checkbox-label">
+            <input id="auto-sleep-on-collapse" type="checkbox">
+            Automatically sleep tabs in a group as soon as it is collapsed
+          </label>
+          <label for="auto-sleep-exclude-domains">Never-sleep domains (comma or newline separated)
+            <textarea id="auto-sleep-exclude-domains" placeholder="mail.google.com, calendar.google.com, meet.google.com, localhost"></textarea>
+          </label>
+          <p class="help">Active, pinned, audible, and browser-protected tabs are always skipped automatically.</p>
+          <hr class="section-divider">
+          <label class="checkbox-label">
+            <input id="restore-workspaces-sleeping" type="checkbox">
+            Restore workspace tabs in sleeping (suspended) state by default for fast, low-RAM loading
+          </label>
+          <label class="checkbox-label">
+            <input id="auto-snapshot-enabled" type="checkbox">
+            Save rolling auto-snapshots of open windows every 30 minutes (keeps last 5)
+          </label>
+          <div class="field-row">
+            <button id="capture-snapshot-now" class="secondary" type="button">Take snapshot now</button>
+            <button id="run-sleep-sweep-now" class="secondary" type="button">Run auto-sleep sweep now</button>
+          </div>
+          <ul id="snapshot-list"></ul>
         </section>
 
         <section id="sec-backup">
