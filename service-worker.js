@@ -13,6 +13,7 @@ const GROUP_ACTION_SLEEP_ID = "group-action-sleep";
 const GROUP_ACTION_UNGROUP_ID = "group-action-ungroup";
 const GROUP_ACTION_SAVE_WS_ID = "group-action-save-workspace";
 const GROUP_ACTION_DEDUP_ID = "group-action-dedup";
+const OPEN_SIDEPANEL_MENU_ID = "open-side-panel-dashboard";
 const MAX_MANAGED_DOMAINS = 250;
 const MAX_UNDO_DEPTH = 8;
 const MAX_AUTO_SNAPSHOTS = 5;
@@ -1770,6 +1771,12 @@ async function createContextMenus() {
     title: "Close duplicate tabs in this group",
     contexts
   }).catch(() => {});
+
+  await createMenuItem({
+    id: OPEN_SIDEPANEL_MENU_ID,
+    title: "Open Tab Dashboard (Side Panel)",
+    contexts
+  }).catch(() => {});
 }
 
 async function handleTabMetadataChangeSort(tab, changeInfo) {
@@ -2026,6 +2033,13 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (tab?.id === undefined || tab.windowId === undefined) return;
   const menuId = String(info.menuItemId ?? "");
 
+  if (menuId === OPEN_SIDEPANEL_MENU_ID) {
+    if (chrome.sidePanel?.open) {
+      await chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+    }
+    return;
+  }
+
   if (menuId === MENU_ID) {
     const settings = await loadSettings();
     const resolved = resolveGroupTarget(tab, settings);
@@ -2165,6 +2179,185 @@ chrome.commands.onCommand.addListener(async (command) => {
   } else if (command === "ungroup-window") {
     const result = await ungroupWindow(win.id);
     await flashBadge(result.ungrouped ? String(result.ungrouped) : "0", "#5f6368");
+  } else if (command === "open-side-panel" && chrome.sidePanel?.open) {
+    await chrome.sidePanel.open({ windowId: win.id }).catch(() => {});
+  }
+});
+
+function escapeOmniboxXml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+const OMNIBOX_COMMANDS = [
+  { key: "group", desc: "Group tabs in the current window by domain" },
+  { key: "ungroup", desc: "Ungroup all tabs in the current window" },
+  { key: "collapse", desc: "Collapse all tab groups in the current window" },
+  { key: "expand", desc: "Expand all tab groups in the current window" },
+  { key: "sleep", desc: "Sleep inactive tabs outside the active group" },
+  { key: "undo", desc: "Undo last group/ungroup action in this window" },
+  { key: "consolidate", desc: "Pull matching domain tabs from other windows" },
+  { key: "group-all", desc: "Group tabs across all open browser windows" }
+];
+
+chrome.omnibox?.onInputChanged.addListener(async (rawText, suggest) => {
+  try {
+    const query = String(rawText ?? "").trim().toLowerCase();
+    chrome.omnibox.setDefaultSuggestion({
+      description: query
+        ? `Domain Tab Grouper: jump to tab/group or run <match>${escapeOmniboxXml(query)}</match>`
+        : "Domain Tab Grouper: type a tab title, domain, group, workspace, or command (group, sleep, undo…)"
+    });
+
+    const suggestions = [];
+    for (const cmd of OMNIBOX_COMMANDS) {
+      if (!query || cmd.key.includes(query) || cmd.desc.toLowerCase().includes(query)) {
+        suggestions.push({
+          content: `cmd:${cmd.key}`,
+          description: `<match>${escapeOmniboxXml(cmd.key)}</match> — <dim>${escapeOmniboxXml(cmd.desc)}</dim>`
+        });
+      }
+    }
+
+    const [tabs, groups, saved] = await Promise.all([
+      chrome.tabs.query({}),
+      chrome.tabGroups.query({}),
+      chrome.storage.local.get("savedWorkspaces")
+    ]);
+    const workspaces = Array.isArray(saved.savedWorkspaces) ? saved.savedWorkspaces : [];
+    const wsQuery = query.startsWith("ws ") ? query.slice(3).trim() : query;
+    for (const ws of workspaces) {
+      if (!query || query.startsWith("ws") || ws.name.toLowerCase().includes(wsQuery)) {
+        if (wsQuery && !ws.name.toLowerCase().includes(wsQuery)) continue;
+        suggestions.push({
+          content: `ws:${ws.id}`,
+          description: `Workspace: <match>${escapeOmniboxXml(ws.name)}</match> <dim>(${ws.tabs?.length ?? 0} tabs)</dim>`
+        });
+      }
+    }
+
+    for (const group of groups) {
+      const title = stripTabCountSuffix(group.title || "Untitled group");
+      if (!query || title.toLowerCase().includes(query)) {
+        suggestions.push({
+          content: `group:${group.windowId}:${group.id}`,
+          description: `Group: <match>${escapeOmniboxXml(title)}</match> <dim>(${escapeOmniboxXml(group.color)})</dim>`
+        });
+      }
+    }
+
+    if (query) {
+      for (const tab of tabs) {
+        if (tab.id === undefined) continue;
+        const title = tab.title || tab.url || "";
+        const url = tab.url || "";
+        if (title.toLowerCase().includes(query) || url.toLowerCase().includes(query)) {
+          suggestions.push({
+            content: `tab:${tab.windowId}:${tab.id}`,
+            description: `${escapeOmniboxXml(title.slice(0, 80))} — <url>${escapeOmniboxXml(url.slice(0, 90))}</url>`
+          });
+        }
+        if (suggestions.length >= 10) break;
+      }
+    }
+
+    suggest(suggestions.slice(0, 8));
+  } catch (error) {
+    console.warn("Omnibox suggestion error", error);
+  }
+});
+
+chrome.omnibox?.onInputEntered.addListener(async (rawText) => {
+  try {
+    const input = String(rawText ?? "").trim();
+    const win = await chrome.windows.getLastFocused().catch(() => null);
+    const windowId = win?.id;
+
+    if (input.startsWith("tab:")) {
+      const [, winStr, tabStr] = input.split(":");
+      const targetWin = Number(winStr);
+      const targetTab = Number(tabStr);
+      if (Number.isFinite(targetWin)) await chrome.windows.update(targetWin, { focused: true }).catch(() => {});
+      if (Number.isFinite(targetTab)) await chrome.tabs.update(targetTab, { active: true }).catch(() => {});
+      return;
+    }
+
+    if (input.startsWith("group:")) {
+      const [, winStr, groupStr] = input.split(":");
+      const targetWin = Number(winStr);
+      const targetGroup = Number(groupStr);
+      if (Number.isFinite(targetWin)) await chrome.windows.update(targetWin, { focused: true }).catch(() => {});
+      if (Number.isFinite(targetGroup)) {
+        await chrome.tabGroups.update(targetGroup, { collapsed: false }).catch(() => {});
+        const groupTabs = await chrome.tabs.query({ groupId: targetGroup });
+        if (groupTabs[0]?.id !== undefined) await chrome.tabs.update(groupTabs[0].id, { active: true }).catch(() => {});
+      }
+      return;
+    }
+
+    if (input.startsWith("ws:")) {
+      const wsId = input.slice(3);
+      const { savedWorkspaces = [] } = await chrome.storage.local.get("savedWorkspaces");
+      const ws = savedWorkspaces.find((item) => item.id === wsId);
+      if (ws) await restoreWorkspace(ws);
+      return;
+    }
+
+    const cmd = input.startsWith("cmd:") ? input.slice(4) : input.toLowerCase();
+    if (windowId !== undefined) {
+      if (cmd === "group") {
+        const count = await groupWindow(windowId);
+        await flashBadge(String(count), "#1e8e3e");
+        return;
+      }
+      if (cmd === "ungroup") {
+        const res = await ungroupWindow(windowId);
+        await flashBadge(String(res.ungrouped), "#5f6368");
+        return;
+      }
+      if (cmd === "collapse" || cmd === "expand") {
+        const groups = await chrome.tabGroups.query({ windowId });
+        const collapsed = cmd === "collapse";
+        await Promise.all(groups.map((g) => withTabEditRetry(() => chrome.tabGroups.update(g.id, { collapsed }))));
+        await flashBadge(collapsed ? "–" : "+", "#1769e0");
+        return;
+      }
+      if (cmd === "sleep") {
+        const res = await sleepInactiveTabs(windowId);
+        await flashBadge(String(res.slept), "#1769e0");
+        return;
+      }
+      if (cmd === "undo") {
+        await undoLastWindowAction(windowId);
+        await flashBadge("↩", "#1e8e3e");
+        return;
+      }
+      if (cmd === "consolidate") {
+        const res = await consolidateDomainsIntoWindow(windowId);
+        await flashBadge(String(res.moved), "#1e8e3e");
+        return;
+      }
+      if (cmd === "group-all") {
+        const res = await applyRulesToAllWindows();
+        await flashBadge(String(res.groups), "#1e8e3e");
+        return;
+      }
+    }
+
+    // Fallback: jump to first matching tab or workspace name
+    const lower = input.toLowerCase();
+    const tabs = await chrome.tabs.query({});
+    const match = tabs.find((t) => (t.title ?? "").toLowerCase().includes(lower) || (t.url ?? "").toLowerCase().includes(lower));
+    if (match?.id !== undefined) {
+      if (match.windowId !== undefined) await chrome.windows.update(match.windowId, { focused: true }).catch(() => {});
+      await chrome.tabs.update(match.id, { active: true }).catch(() => {});
+    }
+  } catch (error) {
+    console.warn("Omnibox execution failed", error);
   }
 });
 

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Domain Tab Grouper — Dashboard</title>
+    <link rel="stylesheet" href="sidepanel.css">
+  </head>
+  <body>
+    <header class="sp-header">
+      <div class="sp-title-row">
+        <div>
+          <h1>Tab Dashboard</h1>
+          <p id="sp-stats" class="sp-stats">Loading…</p>
+        </div>
+        <button id="sp-options" class="icon-btn" type="button" title="Settings" aria-label="Open settings">⚙</button>
+      </div>
+      <div class="sp-search-wrap">
+        <input id="sp-search" type="search" placeholder="Search tabs, domains, or groups… ( / )" aria-label="Search tabs and groups">
+      </div>
+      <div class="sp-filters" role="group" aria-label="Filter tabs">
+        <button class="chip active" data-filter="all" type="button">All</button>
+        <button class="chip" data-filter="current" type="button">This window</button>
+        <button class="chip" data-filter="audible" type="button">Audible</button>
+        <button class="chip" data-filter="sleeping" type="button">Sleeping</button>
+        <button class="chip" data-filter="duplicates" type="button">Duplicates</button>
+        <button class="chip" data-filter="ungrouped" type="button">Ungrouped</button>
+      </div>
+      <div class="sp-toolbar">
+        <button id="sp-group" type="button">Group</button>
+        <button id="sp-collapse" class="secondary" type="button" title="Collapse all groups">Collapse</button>
+        <button id="sp-expand" class="secondary" type="button" title="Expand all groups">Expand</button>
+        <button id="sp-sleep" class="secondary" type="button" title="Sleep inactive tabs">Sleep</button>
+        <button id="sp-consolidate" class="secondary" type="button" title="Pull matching domain tabs from other windows">Pull</button>
+        <button id="sp-merge-windows" class="secondary" type="button" title="Merge all normal windows into current window">Merge</button>
+        <button id="sp-undo" class="secondary" type="button" hidden>Undo</button>
+      </div>
+    </header>
+    <main id="sp-tree" class="sp-tree" aria-label="Open windows and tab groups"></main>
+    <footer id="sp-status" class="sp-status" role="status" aria-live="polite"></footer>
+    <script src="common.js"></script>
+    <script src="sidepanel.js"></script>
+  </body>
+</html>

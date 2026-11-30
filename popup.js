@@ -673,6 +673,19 @@ document.querySelector("#dup-select-defaults").addEventListener("click", () => {
   }
 });
 document.querySelector("#open-options").addEventListener("click", () => chrome.runtime.openOptionsPage());
+document.querySelector("#open-sidepanel").addEventListener("click", async () => {
+  try {
+    const windowId = await currentWindowId();
+    if (chrome.sidePanel?.open) {
+      await chrome.sidePanel.open({ windowId });
+      window.close();
+    } else {
+      status.textContent = "Side Panel API is not supported in this browser version.";
+    }
+  } catch (error) {
+    status.textContent = error instanceof Error ? error.message : "Could not open side panel.";
+  }
+});
 
 workspaceForm.addEventListener("submit", async (event) => {
   event.preventDefault();

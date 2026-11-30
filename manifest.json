@@ -9,11 +9,17 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
-  "permissions": ["tabs", "tabGroups", "contextMenus", "storage", "alarms"],
+  "permissions": ["tabs", "tabGroups", "contextMenus", "storage", "alarms", "sidePanel"],
   "background": {
     "service_worker": "service-worker.js"
   },
   "options_page": "options.html",
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "omnibox": {
+    "keyword": "tg"
+  },
   "commands": {
     "group-window": {
       "suggested_key": {
@@ -35,6 +41,13 @@
         "mac": "Alt+Shift+U"
       },
       "description": "Ungroup all tabs in the current window"
+    },
+    "open-side-panel": {
+      "suggested_key": {
+        "default": "Alt+Shift+S",
+        "mac": "Alt+Shift+S"
+      },
+      "description": "Open the Tab & Group Dashboard side panel"
     }
   },
   "action": {
