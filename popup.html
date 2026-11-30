@@ -8,44 +8,87 @@
   </head>
   <body>
     <main>
-      <h1>Domain Tab Grouper</h1>
-      <label for="sort-mode">Default order for groups</label>
-      <select id="sort-mode">
-        <option value="manual">Manual (keep my order)</option>
-        <option value="opened-newest">Opened newest first</option>
-        <option value="opened-oldest">Opened oldest first</option>
-        <option value="title-asc">Title A–Z</option>
-        <option value="title-desc">Title Z–A</option>
-        <option value="url-asc">URL A–Z</option>
-        <option value="url-desc">URL Z–A</option>
-        <option value="recent-first">Recently used first</option>
-        <option value="recent-last">Least recently used first</option>
-      </select>
-      <button id="group-tabs" type="button">Group tabs by domain</button>
-      <div class="button-row">
-        <button id="collapse-groups" class="secondary" type="button">Collapse all</button>
-        <button id="expand-groups" class="secondary" type="button">Expand all</button>
+      <header class="topbar">
+        <div class="topbar-title">
+          <h1>Domain Tab Grouper</h1>
+          <p id="window-stats" class="stats-pill">Loading…</p>
+        </div>
+        <div class="topbar-actions">
+          <button id="open-options" class="icon-btn" type="button" title="Settings" aria-label="Open settings">⚙</button>
+        </div>
+      </header>
+
+      <div class="pause-bar">
+        <span id="pause-indicator" class="pause-label">Auto-grouping active</span>
+        <select id="pause-select" aria-label="Pause auto-grouping">
+          <option value="0">Active</option>
+          <option value="15">Pause 15 min</option>
+          <option value="60">Pause 1 hour</option>
+          <option value="-1">Pause until resumed</option>
+        </select>
       </div>
-      <div class="button-row">
-        <button id="ungroup-tabs" class="secondary" type="button">Ungroup all</button>
-        <button id="sleep-tabs" class="secondary" type="button" title="Discard inactive tabs outside the active group to save RAM">Sleep inactive</button>
-      </div>
-      <button id="undo-action" class="secondary full-width" type="button" hidden>Undo last action</button>
-      <button id="find-duplicates" class="secondary full-width" type="button">Review duplicate tabs</button>
-      <section id="workspaces" aria-label="Saved workspaces">
-        <h2>Saved workspaces</h2>
-        <p class="workspace-help">Save this window and restore it in a new window.</p>
-        <form id="workspace-form">
-          <label for="workspace-name">Workspace name</label>
-          <div class="workspace-save-row">
-            <input id="workspace-name" type="text" maxlength="60" placeholder="e.g. Research" required>
-            <button id="save-workspace" type="submit">Save</button>
-          </div>
-        </form>
-        <div id="workspace-list"></div>
+
+      <section id="active-tab-bar" class="quick-rule-card" hidden aria-label="Active tab quick rules">
+        <div class="quick-rule-header">
+          <span id="active-tab-swatch" class="color-swatch swatch-grey" aria-hidden="true"></span>
+          <span id="active-tab-domain" class="quick-rule-domain"></span>
+        </div>
+        <div class="quick-rule-actions">
+          <button id="quick-group-domain" class="mini secondary" type="button" title="Group all tabs for this domain">Group</button>
+          <button id="quick-exclude-domain" class="mini secondary" type="button" title="Exclude or re-include this domain">Exclude</button>
+          <button id="quick-combine-domain" class="mini secondary" type="button" title="Combine subdomains of this base domain">Combine</button>
+          <select id="quick-color-domain" class="mini-select" aria-label="Set domain group color">
+            <option value="">Color…</option>
+            <option value="grey">Grey</option>
+            <option value="blue">Blue</option>
+            <option value="red">Red</option>
+            <option value="yellow">Yellow</option>
+            <option value="green">Green</option>
+            <option value="pink">Pink</option>
+            <option value="purple">Purple</option>
+            <option value="cyan">Cyan</option>
+            <option value="orange">Orange</option>
+          </select>
+        </div>
       </section>
-      <section id="duplicates" hidden aria-label="Duplicate tabs">
-        <h2>Choose tabs to close</h2>
+
+      <nav class="tab-bar" role="tablist" aria-label="Popup views">
+        <button id="tab-btn-actions" class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-actions" type="button">Actions</button>
+        <button id="tab-btn-duplicates" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-duplicates" type="button">Duplicates <span id="dup-count-pill" class="count-pill" hidden>0</span></button>
+        <button id="tab-btn-workspaces" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-workspaces" type="button">Workspaces</button>
+      </nav>
+
+      <section id="panel-actions" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-actions">
+        <label for="sort-mode">Default order for groups</label>
+        <select id="sort-mode">
+          <option value="manual">Manual (keep my order)</option>
+          <option value="opened-newest">Opened newest first</option>
+          <option value="opened-oldest">Opened oldest first</option>
+          <option value="title-asc">Title A–Z</option>
+          <option value="title-desc">Title Z–A</option>
+          <option value="url-asc">URL A–Z</option>
+          <option value="url-desc">URL Z–A</option>
+          <option value="recent-first">Recently used first</option>
+          <option value="recent-last">Least recently used first</option>
+        </select>
+
+        <button id="group-tabs" type="button">Group tabs by domain</button>
+        <div class="button-row">
+          <button id="collapse-groups" class="secondary" type="button">Collapse all</button>
+          <button id="expand-groups" class="secondary" type="button">Expand all</button>
+        </div>
+        <div class="button-row">
+          <button id="ungroup-tabs" class="secondary" type="button">Ungroup all</button>
+          <button id="sleep-tabs" class="secondary" type="button" title="Discard inactive tabs outside the active group to save RAM">Sleep inactive</button>
+        </div>
+        <div class="button-row">
+          <button id="group-all-windows" class="secondary" type="button" title="Apply grouping rules across every open browser window">Group all windows</button>
+          <button id="consolidate-domains" class="secondary" type="button" title="Pull matching domain tabs from other windows into this window">Pull matching</button>
+        </div>
+        <button id="undo-action" class="secondary full-width" type="button" hidden>Undo last action</button>
+      </section>
+
+      <section id="panel-duplicates" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-duplicates" hidden>
         <div class="duplicate-controls">
           <select id="duplicate-scope" aria-label="Duplicate scan scope">
             <option value="current">Current window</option>
@@ -57,11 +100,32 @@
             <option value="ignore-tracking">Ignore tracking params</option>
           </select>
         </div>
-        <p>Active or newest copies are unchecked by default.</p>
+        <div class="dup-toolbar">
+          <span>Active &amp; pinned kept by default</span>
+          <span class="dup-toolbar-links">
+            <button id="dup-select-all" class="link-btn" type="button">All</button>
+            <button id="dup-select-defaults" class="link-btn" type="button">Defaults</button>
+          </span>
+        </div>
         <div id="duplicate-list"></div>
         <button id="close-duplicates" type="button">Close selected</button>
       </section>
-      <button id="open-options" class="text-button" type="button">Settings…</button>
+
+      <section id="panel-workspaces" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-workspaces" hidden>
+        <form id="workspace-form">
+          <label for="workspace-name">Save current window</label>
+          <div class="workspace-save-row">
+            <input id="workspace-name" type="text" maxlength="60" placeholder="e.g. Research" required>
+            <button id="save-workspace" type="submit">Save</button>
+          </div>
+        </form>
+        <div id="workspace-list"></div>
+        <details id="auto-snapshots-details" class="snapshots-box">
+          <summary>Auto-snapshots (<span id="snapshot-count">0</span>)</summary>
+          <div id="popup-snapshot-list"></div>
+        </details>
+      </section>
+
       <p id="status" role="status" aria-live="polite"></p>
     </main>
     <script src="common.js"></script>

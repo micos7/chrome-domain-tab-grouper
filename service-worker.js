@@ -3,6 +3,16 @@ importScripts("common.js");
 const MENU_ID = "group-tabs-by-domain";
 const SORT_GROUP_MENU_ID = "sort-tab-group";
 const SORT_GROUP_ITEM_PREFIX = "sort-tab-group-";
+const COLOR_MENU_ID = "set-domain-color";
+const COLOR_ITEM_PREFIX = "set-domain-color-";
+const RULES_MENU_ID = "domain-quick-rules";
+const RULE_EXCLUDE_ID = "domain-rule-exclude";
+const RULE_COMBINE_ID = "domain-rule-combine";
+const GROUP_ACTIONS_MENU_ID = "group-quick-actions";
+const GROUP_ACTION_SLEEP_ID = "group-action-sleep";
+const GROUP_ACTION_UNGROUP_ID = "group-action-ungroup";
+const GROUP_ACTION_SAVE_WS_ID = "group-action-save-workspace";
+const GROUP_ACTION_DEDUP_ID = "group-action-dedup";
 const MAX_MANAGED_DOMAINS = 250;
 const MAX_UNDO_DEPTH = 8;
 const MAX_AUTO_SNAPSHOTS = 5;
@@ -60,6 +70,66 @@ async function pullSettingsFromSync() {
   }
 }
 
+function isAutoGroupingPaused(settings) {
+  const pausedUntil = Number(settings?.autoGroupPausedUntil) || 0;
+  if (pausedUntil === -1) return true;
+  return pausedUntil > Date.now();
+}
+
+async function setAutoGroupPause(durationMinutes = 0) {
+  let autoGroupPausedUntil = 0;
+  if (durationMinutes === -1) {
+    autoGroupPausedUntil = -1;
+    if (chrome.alarms) await chrome.alarms.clear(ALARM_RESUME_PAUSE);
+  } else if (durationMinutes > 0) {
+    autoGroupPausedUntil = Date.now() + durationMinutes * 60 * 1000;
+    if (chrome.alarms) await chrome.alarms.create(ALARM_RESUME_PAUSE, { delayInMinutes: durationMinutes });
+  } else {
+    autoGroupPausedUntil = 0;
+    if (chrome.alarms) await chrome.alarms.clear(ALARM_RESUME_PAUSE);
+  }
+  await chrome.storage.local.set({ autoGroupPausedUntil });
+  await refreshWindowBadge();
+  return { paused: autoGroupPausedUntil === -1 || autoGroupPausedUntil > Date.now(), pausedUntil: autoGroupPausedUntil };
+}
+
+async function refreshWindowBadge(windowId = null) {
+  if (!chrome.action?.setBadgeText || badgeFlashTimer) return;
+  try {
+    const settings = await loadSettings();
+    if (isAutoGroupingPaused(settings)) {
+      await chrome.action.setBadgeBackgroundColor({ color: "#d97706" });
+      await chrome.action.setBadgeText({ text: "⏸" });
+      return;
+    }
+    if (settings.badgeMode === "off") {
+      await chrome.action.setBadgeText({ text: "" });
+      return;
+    }
+    let targetWindowId = windowId;
+    if (targetWindowId === null || targetWindowId === undefined) {
+      const focused = await chrome.windows.getLastFocused().catch(() => null);
+      targetWindowId = focused?.id;
+    }
+    if (targetWindowId === undefined || targetWindowId === null || targetWindowId < 0) {
+      await chrome.action.setBadgeText({ text: "" });
+      return;
+    }
+    let count = 0;
+    if (settings.badgeMode === "tabs") {
+      const tabs = await chrome.tabs.query({ windowId: targetWindowId });
+      count = tabs.length;
+    } else if (settings.badgeMode === "groups") {
+      const groups = await chrome.tabGroups.query({ windowId: targetWindowId });
+      count = groups.length;
+    }
+    await chrome.action.setBadgeBackgroundColor({ color: "#1769e0" });
+    await chrome.action.setBadgeText({ text: count > 0 ? String(count) : "" });
+  } catch {
+    // Ignore transient badge errors if window closed.
+  }
+}
+
 async function flashBadge(text, color = "#1769e0", durationMs = 1800) {
   if (!chrome.action?.setBadgeText) return;
   try {
@@ -68,7 +138,7 @@ async function flashBadge(text, color = "#1769e0", durationMs = 1800) {
     await chrome.action.setBadgeText({ text: String(text ?? "").slice(0, 4) });
     badgeFlashTimer = setTimeout(async () => {
       badgeFlashTimer = null;
-      await chrome.action.setBadgeText({ text: "" }).catch(() => {});
+      await refreshWindowBadge().catch(() => {});
     }, durationMs);
   } catch (error) {
     console.warn("Could not flash action badge", error);
@@ -412,7 +482,8 @@ async function loadSettings() {
     "autoSleepOnCollapse",
     "autoSleepExcludeDomains",
     "autoSnapshotEnabled",
-    "restoreWorkspacesSleeping"
+    "restoreWorkspacesSleeping",
+    "autoGroupPausedUntil"
   ]);
   const newTabMode = normalizeNewTabMode(saved.newTabMode, saved.autoGroupNewTabs, saved.newTabPolicy);
   return {
@@ -447,7 +518,8 @@ async function loadSettings() {
       ? normalizeExcludeDomainsList(saved.autoSleepExcludeDomains)
       : [...DEFAULT_AUTO_SLEEP_EXCLUDE_DOMAINS],
     autoSnapshotEnabled: Boolean(saved.autoSnapshotEnabled),
-    restoreWorkspacesSleeping: Boolean(saved.restoreWorkspacesSleeping)
+    restoreWorkspacesSleeping: Boolean(saved.restoreWorkspacesSleeping),
+    autoGroupPausedUntil: Number(saved.autoGroupPausedUntil) || 0
   };
 }
 
@@ -521,7 +593,7 @@ async function processNewTab(tabId, createdFromTabId = undefined) {
   let keepPendingForNewTabPage = false;
   try {
     const settings = await loadSettings();
-    if (settings.newTabMode === "off") return;
+    if (settings.newTabMode === "off" || isAutoGroupingPaused(settings)) return;
     if (tab.status !== "complete") return;
     const url = tab.url || tab.pendingUrl;
     if (isNewTabUrl(url)) {
@@ -752,7 +824,7 @@ async function handleSameTabNavigationRegroup(tabId) {
   if (tab.status !== "complete") return;
 
   const settings = await loadSettings();
-  if (!settings.regroupOnNavigation) return;
+  if (!settings.regroupOnNavigation || isAutoGroupingPaused(settings)) return;
 
   let currentGroup = null;
   if (tab.groupId >= 0) {
@@ -1290,7 +1362,161 @@ async function applyRulesToAllWindows() {
     if (win.id === undefined) continue;
     totalGroups += await groupWindow(win.id);
   }
+  await refreshWindowBadge();
   return { windows: windows.length, groups: totalGroups };
+}
+
+async function consolidateDomainsIntoWindow(targetWindowId) {
+  const settings = await loadSettings();
+  const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
+  const targetTabs = await chrome.tabs.query({ windowId: targetWindowId });
+  const targetKeys = new Set();
+  for (const tab of targetTabs) {
+    if (tab.pinned) continue;
+    const resolved = resolveGroupTarget(tab, settings);
+    if (resolved) targetKeys.add(resolved.key);
+  }
+  if (!targetKeys.size) return { moved: 0, groups: 0 };
+
+  await saveUndoSnapshot(targetWindowId, "consolidate");
+  let moved = 0;
+  for (const win of windows) {
+    if (win.id === undefined || win.id === targetWindowId || win.incognito) continue;
+    const otherTabs = await chrome.tabs.query({ windowId: win.id });
+    for (const tab of otherTabs) {
+      if (tab.pinned || tab.id === undefined) continue;
+      const resolved = resolveGroupTarget(tab, settings);
+      if (resolved && targetKeys.has(resolved.key)) {
+        try {
+          await withTabEditRetry(() => chrome.tabs.move(tab.id, { windowId: targetWindowId, index: -1 }));
+          moved += 1;
+        } catch {
+          // Skip tabs that cannot move.
+        }
+      }
+    }
+  }
+  const groups = await groupWindow(targetWindowId, { recordUndo: false });
+  await refreshWindowBadge(targetWindowId);
+  return { moved, groups };
+}
+
+async function mergeAllWindowsInto(targetWindowId) {
+  const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
+  await saveUndoSnapshot(targetWindowId, "merge-windows");
+  let moved = 0;
+  for (const win of windows) {
+    if (win.id === undefined || win.id === targetWindowId || win.incognito) continue;
+    const otherTabs = (await chrome.tabs.query({ windowId: win.id })).sort((a, b) => a.index - b.index);
+    for (const tab of otherTabs) {
+      if (tab.id === undefined) continue;
+      try {
+        await withTabEditRetry(() => chrome.tabs.move(tab.id, { windowId: targetWindowId, index: -1 }));
+        if (tab.pinned) await chrome.tabs.update(tab.id, { pinned: true }).catch(() => {});
+        moved += 1;
+      } catch {
+        // Skip tabs that cannot move.
+      }
+    }
+  }
+  const groups = await groupWindow(targetWindowId, { recordUndo: false });
+  await refreshWindowBadge(targetWindowId);
+  return { moved, groups };
+}
+
+async function saveGroupAsWorkspace(groupId, customName = null) {
+  const group = await chrome.tabGroups.get(groupId).catch(() => null);
+  if (!group) throw new Error("Tab group not found.");
+  const tabs = (await chrome.tabs.query({ groupId })).sort((a, b) => a.index - b.index);
+  const webTabs = tabs.filter((tab) => isHttpUrl(tab.url || tab.pendingUrl));
+  if (!webTabs.length) throw new Error("This group has no restorable web tabs.");
+
+  const baseName = (customName || stripTabCountSuffix(group.title) || "Group").trim().slice(0, 50);
+  const { savedWorkspaces = [] } = await chrome.storage.local.get("savedWorkspaces");
+  const workspaces = Array.isArray(savedWorkspaces) ? [...savedWorkspaces] : [];
+  let name = baseName;
+  let suffix = 2;
+  while (workspaces.some((ws) => ws.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+    name = `${baseName} (${suffix})`;
+    suffix += 1;
+  }
+
+  const groupKey = String(group.id);
+  const snapshot = {
+    id: crypto.randomUUID(),
+    name,
+    savedAt: Date.now(),
+    tabs: webTabs.map((tab) => ({
+      url: tab.url || tab.pendingUrl,
+      title: String(tab.title ?? "").slice(0, 200),
+      pinned: false,
+      active: Boolean(tab.active),
+      groupKey
+    })),
+    groups: [{
+      key: groupKey,
+      title: stripTabCountSuffix(group.title ?? "") || name,
+      color: GROUP_COLORS.includes(group.color) ? group.color : "grey",
+      collapsed: false,
+      firstIndex: 0
+    }],
+    skipped: tabs.length - webTabs.length
+  };
+  workspaces.push(snapshot);
+  await chrome.storage.local.set({ savedWorkspaces: workspaces });
+  return { name, count: webTabs.length };
+}
+
+async function deduplicateGroup(groupId, windowId) {
+  const [tabs, metadata] = await Promise.all([
+    chrome.tabs.query({ groupId }),
+    chrome.storage.local.get("tabOpenOrder")
+  ]);
+  const order = metadata.tabOpenOrder ?? {};
+  const byKey = new Map();
+  for (const tab of tabs) {
+    if (!tab.url || tab.id === undefined) continue;
+    const key = duplicateKeyForUrl(tab.url, "ignore-tracking");
+    if (!key) continue;
+    const list = byKey.get(key) ?? [];
+    list.push(tab);
+    byKey.set(key, list);
+  }
+  const toClose = [];
+  for (const copies of byKey.values()) {
+    if (copies.length < 2) continue;
+    const keeper = selectDuplicateKeeper(copies, windowId, order);
+    for (const tab of copies) {
+      if (tab.id !== keeper.id) toClose.push(tab.id);
+    }
+  }
+  if (toClose.length) await chrome.tabs.remove(toClose).catch(() => {});
+  return { closed: toClose.length };
+}
+
+async function applyQuickDomainRule({ action, domain, color = null, windowId = null }) {
+  const clean = normalizedRuleDomain(domain);
+  if (!clean) throw new Error("Invalid domain.");
+  const saved = await chrome.storage.local.get(["domainRules", "domainColors"]);
+  if (action === "color") {
+    const colors = { ...(saved.domainColors ?? {}) };
+    if (color && GROUP_COLORS.includes(color)) colors[clean] = color;
+    else delete colors[clean];
+    await chrome.storage.local.set({ domainColors: colors });
+    await refreshExistingGroups();
+    return { action: "color", domain: clean, color };
+  }
+  const rules = (saved.domainRules ?? []).filter((r) => r.domain !== clean);
+  if (action === "exclude" || action === "combine") {
+    rules.push({ domain: clean, action });
+  }
+  await chrome.storage.local.set({ domainRules: rules });
+  if (windowId !== null && windowId !== undefined) {
+    await groupWindow(windowId, { recordUndo: true });
+  } else {
+    await refreshExistingGroups();
+  }
+  return { action, domain: clean };
 }
 
 async function refreshExistingGroups() {
@@ -1482,6 +1708,68 @@ async function createContextMenus() {
       contexts
     }).catch((error) => console.warn(`Could not create sort menu item ${mode}`, error));
   }
+
+  await createMenuItem({
+    id: COLOR_MENU_ID,
+    title: "Set domain color",
+    contexts
+  }).catch(() => {});
+  for (const color of GROUP_COLORS) {
+    await createMenuItem({
+      id: `${COLOR_ITEM_PREFIX}${color}`,
+      parentId: COLOR_MENU_ID,
+      title: color[0].toUpperCase() + color.slice(1),
+      contexts
+    }).catch(() => {});
+  }
+
+  await createMenuItem({
+    id: RULES_MENU_ID,
+    title: "Domain rules",
+    contexts
+  }).catch(() => {});
+  await createMenuItem({
+    id: RULE_EXCLUDE_ID,
+    parentId: RULES_MENU_ID,
+    title: "Exclude this domain from grouping",
+    contexts
+  }).catch(() => {});
+  await createMenuItem({
+    id: RULE_COMBINE_ID,
+    parentId: RULES_MENU_ID,
+    title: "Combine subdomains of base domain",
+    contexts
+  }).catch(() => {});
+
+  await createMenuItem({
+    id: GROUP_ACTIONS_MENU_ID,
+    title: "Group actions",
+    contexts
+  }).catch(() => {});
+  await createMenuItem({
+    id: GROUP_ACTION_SLEEP_ID,
+    parentId: GROUP_ACTIONS_MENU_ID,
+    title: "Sleep tabs in this group",
+    contexts
+  }).catch(() => {});
+  await createMenuItem({
+    id: GROUP_ACTION_UNGROUP_ID,
+    parentId: GROUP_ACTIONS_MENU_ID,
+    title: "Ungroup this group",
+    contexts
+  }).catch(() => {});
+  await createMenuItem({
+    id: GROUP_ACTION_SAVE_WS_ID,
+    parentId: GROUP_ACTIONS_MENU_ID,
+    title: "Save this group as workspace",
+    contexts
+  }).catch(() => {});
+  await createMenuItem({
+    id: GROUP_ACTION_DEDUP_ID,
+    parentId: GROUP_ACTIONS_MENU_ID,
+    title: "Close duplicate tabs in this group",
+    contexts
+  }).catch(() => {});
 }
 
 async function handleTabMetadataChangeSort(tab, changeInfo) {
@@ -1596,6 +1884,7 @@ chrome.tabs.onReplaced?.addListener((addedTabId, removedTabId) => {
 
 chrome.tabs.onCreated.addListener((tab) => {
   if (tab.id === undefined) return;
+  if (tab.windowId !== undefined) refreshWindowBadge(tab.windowId);
   if (startupRestoreInProgress) {
     startupRestoredTabIds.add(tab.id);
     return;
@@ -1651,6 +1940,8 @@ chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
 });
 
 chrome.tabGroups.onRemoved?.addListener((group) => {
+  groupCollapsedState.delete(group.id);
+  refreshWindowBadge(group.windowId);
   if (deferredGroupSorts.delete(group.id)) saveActiveGroupState();
   enqueueMetadata(async () => {
     const saved = await chrome.storage.local.get("groupSortModes");
@@ -1686,6 +1977,7 @@ chrome.tabs.onRemoved.addListener((tabId, removeInfo) => {
     await chrome.storage.local.set({ tabOpenOrder: order, tabRecentOrder: recent, tabOpenUrl: openUrl, tabLastActiveAt: lastActiveAt });
     if (removeInfo.windowId !== undefined) {
       await cleanupSmallGroups(removeInfo.windowId);
+      await refreshWindowBadge(removeInfo.windowId);
     }
   });
 });
@@ -1732,7 +2024,9 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (tab?.id === undefined || tab.windowId === undefined) return;
-  if (info.menuItemId === MENU_ID) {
+  const menuId = String(info.menuItemId ?? "");
+
+  if (menuId === MENU_ID) {
     const settings = await loadSettings();
     const resolved = resolveGroupTarget(tab, settings);
     if (resolved) {
@@ -1744,8 +2038,67 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     return;
   }
 
-  const sortMode = typeof info.menuItemId === "string" && info.menuItemId.startsWith(SORT_GROUP_ITEM_PREFIX)
-    ? info.menuItemId.slice(SORT_GROUP_ITEM_PREFIX.length)
+  if (menuId.startsWith(COLOR_ITEM_PREFIX)) {
+    const color = menuId.slice(COLOR_ITEM_PREFIX.length);
+    const settings = await loadSettings();
+    const resolved = resolveGroupTarget(tab, settings);
+    const key = resolved?.key ?? domainFor(tab, { includePortForLocalhost: settings.includePortForLocalhost });
+    if (key && GROUP_COLORS.includes(color)) {
+      await applyQuickDomainRule({ action: "color", domain: key, color });
+      await flashBadge("🎨", "#1769e0");
+    }
+    return;
+  }
+
+  if (menuId === RULE_EXCLUDE_ID || menuId === RULE_COMBINE_ID) {
+    const settings = await loadSettings();
+    const host = domainFor(tab, { includePortForLocalhost: settings.includePortForLocalhost });
+    if (!host) {
+      await flashBadge("—", "#5f6368");
+      return;
+    }
+    const targetDomain = menuId === RULE_COMBINE_ID ? baseDomainFor(host) : host;
+    const action = menuId === RULE_EXCLUDE_ID ? "exclude" : "combine";
+    await applyQuickDomainRule({ action, domain: targetDomain, windowId: tab.windowId });
+    await flashBadge(action === "exclude" ? "✕" : "⊕", "#1e8e3e");
+    return;
+  }
+
+  if (menuId === GROUP_ACTION_SLEEP_ID && tab.groupId >= 0) {
+    const result = await sleepGroupTabs(tab.groupId);
+    await flashBadge(String(result.slept), "#1769e0");
+    return;
+  }
+
+  if (menuId === GROUP_ACTION_UNGROUP_ID && tab.groupId >= 0) {
+    const tabs = await chrome.tabs.query({ groupId: tab.groupId });
+    const ids = tabs.filter((t) => !t.pinned && t.id !== undefined).map((t) => t.id);
+    if (ids.length) {
+      await saveUndoSnapshot(tab.windowId, "ungroup");
+      await withTabEditRetry(() => chrome.tabs.ungroup(ids));
+    }
+    await flashBadge(String(ids.length), "#5f6368");
+    return;
+  }
+
+  if (menuId === GROUP_ACTION_SAVE_WS_ID && tab.groupId >= 0) {
+    try {
+      const result = await saveGroupAsWorkspace(tab.groupId);
+      await flashBadge(`+${result.count}`, "#1e8e3e");
+    } catch {
+      await flashBadge("!", "#c62828");
+    }
+    return;
+  }
+
+  if (menuId === GROUP_ACTION_DEDUP_ID && tab.groupId >= 0) {
+    const result = await deduplicateGroup(tab.groupId, tab.windowId);
+    await flashBadge(String(result.closed), result.closed ? "#1e8e3e" : "#5f6368");
+    return;
+  }
+
+  const sortMode = menuId.startsWith(SORT_GROUP_ITEM_PREFIX)
+    ? menuId.slice(SORT_GROUP_ITEM_PREFIX.length)
     : null;
   if (!SORT_MODES.includes(sortMode) || tab.groupId < 0) return;
 
@@ -1813,6 +2166,14 @@ chrome.commands.onCommand.addListener(async (command) => {
     const result = await ungroupWindow(win.id);
     await flashBadge(result.ungrouped ? String(result.ungrouped) : "0", "#5f6368");
   }
+});
+
+chrome.windows.onFocusChanged?.addListener((windowId) => {
+  if (windowId !== undefined && windowId >= 0) refreshWindowBadge(windowId);
+});
+
+chrome.tabGroups.onCreated?.addListener((group) => {
+  refreshWindowBadge(group.windowId);
 });
 
 chrome.storage.onChanged?.addListener((changes, areaName) => {
@@ -1930,9 +2291,73 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     (async () => {
       const defaults = buildDefaultSettings();
       await chrome.storage.local.set(defaults);
+      await ensureAlarms();
       await refreshExistingGroups().catch(() => {});
+      await refreshWindowBadge().catch(() => {});
       sendResponse({ ok: true });
     })().catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "get-pause-state") {
+    loadSettings()
+      .then((settings) => sendResponse({ paused: isAutoGroupingPaused(settings), pausedUntil: settings.autoGroupPausedUntil }))
+      .catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "set-pause-state") {
+    setAutoGroupPause(Number(message.durationMinutes) || 0)
+      .then((result) => sendResponse(result))
+      .catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "refresh-badge") {
+    refreshWindowBadge(message.windowId ?? null)
+      .then(() => sendResponse({ ok: true }))
+      .catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "quick-domain-rule") {
+    applyQuickDomainRule(message)
+      .then((result) => sendResponse(result))
+      .catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "group-single-domain") {
+    (async () => {
+      const settings = await loadSettings();
+      const resolved = resolveGroupTarget(message.tab, settings);
+      if (!resolved) {
+        sendResponse({ grouped: false });
+        return;
+      }
+      const groupId = await groupTabsForTarget(message.windowId, resolved, settings, { ignoreMinThreshold: true });
+      await refreshWindowBadge(message.windowId);
+      sendResponse({ grouped: groupId !== null, title: resolved.baseTitle });
+    })().catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "consolidate-domains") {
+    consolidateDomainsIntoWindow(message.windowId)
+      .then((result) => sendResponse(result))
+      .catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "merge-all-windows") {
+    mergeAllWindowsInto(message.windowId)
+      .then((result) => sendResponse(result))
+      .catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "save-group-workspace") {
+    saveGroupAsWorkspace(message.groupId, message.name ?? null)
+      .then((result) => sendResponse(result))
+      .catch((error) => sendResponse({ error: error.message }));
+    return true;
+  }
+  if (message?.type === "deduplicate-group") {
+    deduplicateGroup(message.groupId, message.windowId)
+      .then((result) => sendResponse(result))
+      .catch((error) => sendResponse({ error: error.message }));
     return true;
   }
 });
