@@ -1680,7 +1680,16 @@ function createMenuItem(properties) {
   });
 }
 
-async function createContextMenus() {
+let contextMenusQueue = Promise.resolve();
+
+function createContextMenus() {
+  contextMenusQueue = contextMenusQueue
+    .then(() => rebuildContextMenus())
+    .catch((error) => console.warn("Could not rebuild context menus", error));
+  return contextMenusQueue;
+}
+
+async function rebuildContextMenus() {
   await new Promise((resolve) => chrome.contextMenus.removeAll(resolve));
   let contexts = ["tab"];
   try {
@@ -2171,20 +2180,32 @@ chrome.alarms?.onAlarm.addListener(async (alarm) => {
   }
 });
 
-chrome.commands.onCommand.addListener(async (command) => {
-  const win = await chrome.windows.getCurrent();
-  if (win.id === undefined) return;
+chrome.commands.onCommand.addListener(async (command, tab) => {
+  if (command === "open-side-panel") {
+    if (!chrome.sidePanel?.open) return;
+    if (tab?.windowId !== undefined) {
+      await chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+      return;
+    }
+    const fallbackWin = await chrome.windows.getLastFocused().catch(() => null);
+    if (fallbackWin?.id !== undefined) {
+      await chrome.sidePanel.open({ windowId: fallbackWin.id }).catch(() => {});
+    }
+    return;
+  }
+  const winId = tab?.windowId
+    ?? (await chrome.windows.getLastFocused().catch(() => null))?.id
+    ?? (await chrome.windows.getCurrent().catch(() => null))?.id;
+  if (winId === undefined) return;
   if (command === "group-window") {
-    const count = await groupWindow(win.id);
+    const count = await groupWindow(winId);
     await flashBadge(String(count), "#1e8e3e");
   } else if (command === "toggle-collapse-window") {
-    const result = await toggleCollapseWindow(win.id);
+    const result = await toggleCollapseWindow(winId);
     await flashBadge(result.collapsed ? "–" : "+", "#1769e0");
   } else if (command === "ungroup-window") {
-    const result = await ungroupWindow(win.id);
+    const result = await ungroupWindow(winId);
     await flashBadge(result.ungrouped ? String(result.ungrouped) : "0", "#5f6368");
-  } else if (command === "open-side-panel" && chrome.sidePanel?.open) {
-    await chrome.sidePanel.open({ windowId: win.id }).catch(() => {});
   }
 });
 

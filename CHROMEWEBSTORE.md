@@ -1,6 +1,6 @@
 # Chrome Web Store Listing — Domain Tab Grouper
 
-> Last Updated: 2026-11-30
+> Last Updated: 2026-12-02
 
 ## Store Listing
 
@@ -38,7 +38,7 @@ GitHub: https://github.com/micos7/chrome-domain-tab-grouper
 Productivity
 
 **Single Purpose** [REQUIRED]
-Organize, search, sleep, deduplicate, and save Chrome browser tabs and tab groups locally by domain and user-defined rules.
+Automatically organize and manage Chrome browser tabs and tab groups locally by domain and user-defined rules.
 
 **Primary Language** [REQUIRED]
 English
@@ -85,7 +85,11 @@ English
 
 **Does the extension collect user data?** No
 
-All tab URLs, titles, rules, and saved workspaces are processed and stored strictly inside the user's own Chrome browser profile (`chrome.storage.local`, `chrome.storage.session`, and optional `chrome.storage.sync` when explicitly enabled by the user). Nothing is ever transmitted to developer servers or third parties.
+All tab URLs, titles, rules, and saved workspaces are processed and stored strictly inside the user's own Chrome browser profile (`chrome.storage.local` and `chrome.storage.session`). Nothing is ever transmitted to developer servers or third parties.
+
+**Chrome Sync disclosure:** The extension includes an opt-in setting (off by default) to sync lightweight preferences, domain rules, custom groups, and colors via `chrome.storage.sync` (Google's built-in Chrome profile sync). Tab URLs, browsing history, saved workspaces, and auto-snapshots are never synced.
+
+**Privacy Policy URL:** `https://github.com/micos7/chrome-domain-tab-grouper/blob/main/PRIVACY.md` *(push `PRIVACY.md` to GitHub before submitting so the URL returns HTTP 200)*
 
 ### Data Use Certification
 - [x] Data is NOT sold to third parties
@@ -113,7 +117,7 @@ zip -r domain-tab-grouper-3.0.0.zip \
   sidepanel.html sidepanel.css sidepanel.js \
   icons/
 ```
-Verify the ZIP does NOT include `.git/`, `tests/`, `README.md`, or `CHROMEWEBSTORE.md`.
+Verify the ZIP does NOT include `.git/`, `tests/`, `README.md`, `CHROMEWEBSTORE.md`, `PRIVACY.md`, or `.gitignore`.
 
 ---
 

@@ -22,10 +22,12 @@ const snapshotCount = document.querySelector("#snapshot-count");
 const popupSnapshotList = document.querySelector("#popup-snapshot-list");
 
 let activeTabContext = null;
+let cachedWindowId = null;
 
 async function currentWindowId() {
   const current = await chrome.windows.getCurrent();
   if (current.id === undefined) throw new Error("Could not find the current window.");
+  cachedWindowId = current.id;
   return current.id;
 }
 
@@ -675,13 +677,13 @@ document.querySelector("#dup-select-defaults").addEventListener("click", () => {
 document.querySelector("#open-options").addEventListener("click", () => chrome.runtime.openOptionsPage());
 document.querySelector("#open-sidepanel").addEventListener("click", async () => {
   try {
-    const windowId = await currentWindowId();
-    if (chrome.sidePanel?.open) {
-      await chrome.sidePanel.open({ windowId });
-      window.close();
-    } else {
+    if (!chrome.sidePanel?.open) {
       status.textContent = "Side Panel API is not supported in this browser version.";
+      return;
     }
+    const windowId = cachedWindowId ?? await currentWindowId();
+    await chrome.sidePanel.open({ windowId });
+    window.close();
   } catch (error) {
     status.textContent = error instanceof Error ? error.message : "Could not open side panel.";
   }

@@ -522,3 +522,25 @@ test("consolidateDomainsIntoWindow pulls matching tabs from other windows and de
   const dedup = await sw.deduplicateGroup(groupId, 1);
   assert.equal(dedup.closed, 1);
 });
+
+test("commands.onCommand open-side-panel invokes chrome.sidePanel.open synchronously with tab.windowId", async () => {
+  chromeMock._reset();
+  const listener = chromeMock.commands.onCommand._listeners[0];
+  assert.equal(typeof listener, "function");
+
+  const originalOpen = chromeMock.sidePanel.open;
+  const calls = [];
+  chromeMock.sidePanel.open = (opts) => {
+    calls.push(opts);
+    return Promise.resolve();
+  };
+
+  try {
+    const promise = listener("open-side-panel", { id: 101, windowId: 42 });
+    // Must have been called synchronously before any await so Chrome preserves the user gesture.
+    assert.deepEqual(calls, [{ windowId: 42 }]);
+    await promise;
+  } finally {
+    chromeMock.sidePanel.open = originalOpen;
+  }
+});

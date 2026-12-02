@@ -136,9 +136,14 @@ function createGroupCard(group, tabs, duplicateIds, forceExpand = false) {
   sleepBtn.textContent = "💤";
   sleepBtn.title = "Sleep tabs in this group";
   sleepBtn.addEventListener("click", async () => {
-    const res = await chrome.runtime.sendMessage({ type: "sleep-group", groupId: group.id });
-    setStatus(res?.slept ? `Slept ${res.slept} tab${res.slept === 1 ? "" : "s"} in group.` : "No eligible tabs to sleep.");
-    scheduleRender();
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "sleep-group", groupId: group.id });
+      if (res?.error) throw new Error(res.error);
+      setStatus(res?.slept ? `Slept ${res.slept} tab${res.slept === 1 ? "" : "s"} in group.` : "No eligible tabs to sleep.");
+      scheduleRender();
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Could not sleep group tabs.");
+    }
   });
 
   const saveBtn = document.createElement("button");
@@ -146,8 +151,13 @@ function createGroupCard(group, tabs, duplicateIds, forceExpand = false) {
   saveBtn.textContent = "Save";
   saveBtn.title = "Save this group as a workspace";
   saveBtn.addEventListener("click", async () => {
-    const res = await chrome.runtime.sendMessage({ type: "save-group-workspace", groupId: group.id });
-    setStatus(res?.error ? res.error : `Saved “${res.name}” (${res.count} tabs).`);
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "save-group-workspace", groupId: group.id });
+      if (res?.error) throw new Error(res.error);
+      setStatus(res?.name ? `Saved “${res.name}” (${res.count ?? 0} tabs).` : "Saved group as workspace.");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Could not save group as workspace.");
+    }
   });
 
   const ungroupBtn = document.createElement("button");
@@ -155,10 +165,14 @@ function createGroupCard(group, tabs, duplicateIds, forceExpand = false) {
   ungroupBtn.textContent = "Ungroup";
   ungroupBtn.title = "Ungroup tabs in this group";
   ungroupBtn.addEventListener("click", async () => {
-    const ids = tabs.filter((t) => !t.pinned && t.id !== undefined).map((t) => t.id);
-    if (ids.length) await chrome.tabs.ungroup(ids).catch(() => {});
-    setStatus(`Ungrouped ${ids.length} tab${ids.length === 1 ? "" : "s"}.`);
-    scheduleRender();
+    try {
+      const ids = tabs.filter((t) => !t.pinned && t.id !== undefined).map((t) => t.id);
+      if (ids.length) await chrome.tabs.ungroup(ids).catch(() => {});
+      setStatus(`Ungrouped ${ids.length} tab${ids.length === 1 ? "" : "s"}.`);
+      scheduleRender();
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Could not ungroup tabs.");
+    }
   });
 
   const closeBtn = document.createElement("button");
@@ -166,10 +180,14 @@ function createGroupCard(group, tabs, duplicateIds, forceExpand = false) {
   closeBtn.textContent = "✕";
   closeBtn.title = "Close all tabs in this group";
   closeBtn.addEventListener("click", async () => {
-    if (tabs.length > 1 && !window.confirm(`Close all ${tabs.length} tabs in “${group.title || "Untitled group"}”?`)) return;
-    const ids = tabs.filter((t) => t.id !== undefined).map((t) => t.id);
-    if (ids.length) await chrome.tabs.remove(ids).catch(() => {});
-    scheduleRender();
+    try {
+      if (tabs.length > 1 && !window.confirm(`Close all ${tabs.length} tabs in “${group.title || "Untitled group"}”?`)) return;
+      const ids = tabs.filter((t) => t.id !== undefined).map((t) => t.id);
+      if (ids.length) await chrome.tabs.remove(ids).catch(() => {});
+      scheduleRender();
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Could not close group tabs.");
+    }
   });
 
   actions.append(sleepBtn, saveBtn, ungroupBtn, closeBtn);
@@ -317,7 +335,7 @@ for (const chip of document.querySelectorAll(".chip")) {
   chip.addEventListener("click", () => {
     currentFilter = chip.dataset.filter;
     for (const c of document.querySelectorAll(".chip")) c.classList.toggle("active", c === chip);
-    renderDashboard();
+    renderDashboard().catch((err) => console.warn("Side panel render failed", err));
   });
 }
 
@@ -332,60 +350,95 @@ document.addEventListener("keydown", (event) => {
 document.querySelector("#sp-options").addEventListener("click", () => chrome.runtime.openOptionsPage());
 
 document.querySelector("#sp-group").addEventListener("click", async () => {
-  const winId = await currentWindowId();
-  const res = await chrome.runtime.sendMessage({ type: "group-window", windowId: winId });
-  setStatus(res?.error ? res.error : `Grouped into ${res.groups} group${res.groups === 1 ? "" : "s"}.`);
-  scheduleRender();
+  try {
+    const winId = await currentWindowId();
+    const res = await chrome.runtime.sendMessage({ type: "group-window", windowId: winId });
+    if (res?.error) throw new Error(res.error);
+    const groups = res?.groups ?? 0;
+    setStatus(`Grouped into ${groups} group${groups === 1 ? "" : "s"}.`);
+    scheduleRender();
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : "Could not group tabs.");
+  }
 });
 
 document.querySelector("#sp-collapse").addEventListener("click", async () => {
-  const winId = await currentWindowId();
-  const groups = await chrome.tabGroups.query({ windowId: winId });
-  await Promise.all(groups.map((g) => chrome.tabGroups.update(g.id, { collapsed: true }).catch(() => {})));
-  setStatus(`Collapsed ${groups.length} group${groups.length === 1 ? "" : "s"}.`);
-  scheduleRender();
+  try {
+    const winId = await currentWindowId();
+    const groups = await chrome.tabGroups.query({ windowId: winId });
+    await Promise.all(groups.map((g) => chrome.tabGroups.update(g.id, { collapsed: true }).catch(() => {})));
+    setStatus(`Collapsed ${groups.length} group${groups.length === 1 ? "" : "s"}.`);
+    scheduleRender();
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : "Could not collapse groups.");
+  }
 });
 
 document.querySelector("#sp-expand").addEventListener("click", async () => {
-  const winId = await currentWindowId();
-  const groups = await chrome.tabGroups.query({ windowId: winId });
-  await Promise.all(groups.map((g) => chrome.tabGroups.update(g.id, { collapsed: false }).catch(() => {})));
-  setStatus(`Expanded ${groups.length} group${groups.length === 1 ? "" : "s"}.`);
-  scheduleRender();
+  try {
+    const winId = await currentWindowId();
+    const groups = await chrome.tabGroups.query({ windowId: winId });
+    await Promise.all(groups.map((g) => chrome.tabGroups.update(g.id, { collapsed: false }).catch(() => {})));
+    setStatus(`Expanded ${groups.length} group${groups.length === 1 ? "" : "s"}.`);
+    scheduleRender();
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : "Could not expand groups.");
+  }
 });
 
 document.querySelector("#sp-sleep").addEventListener("click", async () => {
-  const winId = await currentWindowId();
-  const res = await chrome.runtime.sendMessage({ type: "sleep-inactive-tabs", windowId: winId });
-  setStatus(res?.slept ? `Slept ${res.slept} inactive tab${res.slept === 1 ? "" : "s"}.` : "No eligible inactive tabs to sleep.");
-  scheduleRender();
+  try {
+    const winId = await currentWindowId();
+    const res = await chrome.runtime.sendMessage({ type: "sleep-inactive-tabs", windowId: winId });
+    if (res?.error) throw new Error(res.error);
+    setStatus(res?.slept ? `Slept ${res.slept} inactive tab${res.slept === 1 ? "" : "s"}.` : "No eligible inactive tabs to sleep.");
+    scheduleRender();
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : "Could not sleep inactive tabs.");
+  }
 });
 
 document.querySelector("#sp-consolidate").addEventListener("click", async () => {
-  const winId = await currentWindowId();
-  const res = await chrome.runtime.sendMessage({ type: "consolidate-domains", windowId: winId });
-  setStatus(res?.moved ? `Pulled ${res.moved} matching tab${res.moved === 1 ? "" : "s"} from other windows.` : "No matching tabs in other windows.");
-  scheduleRender();
+  try {
+    const winId = await currentWindowId();
+    const res = await chrome.runtime.sendMessage({ type: "consolidate-domains", windowId: winId });
+    if (res?.error) throw new Error(res.error);
+    setStatus(res?.moved ? `Pulled ${res.moved} matching tab${res.moved === 1 ? "" : "s"} from other windows.` : "No matching tabs in other windows.");
+    scheduleRender();
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : "Could not consolidate domains.");
+  }
 });
 
 document.querySelector("#sp-merge-windows").addEventListener("click", async () => {
-  const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
-  if (windows.length < 2) {
-    setStatus("Only one browser window is open.");
-    return;
+  try {
+    const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
+    if (windows.length < 2) {
+      setStatus("Only one browser window is open.");
+      return;
+    }
+    if (!window.confirm(`Merge tabs from all ${windows.length} windows into the current window and group them?`)) return;
+    const winId = await currentWindowId();
+    const res = await chrome.runtime.sendMessage({ type: "merge-all-windows", windowId: winId });
+    if (res?.error) throw new Error(res.error);
+    const moved = res?.moved ?? 0;
+    setStatus(`Merged ${moved} tab${moved === 1 ? "" : "s"} into this window.`);
+    scheduleRender();
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : "Could not merge windows.");
   }
-  if (!window.confirm(`Merge tabs from all ${windows.length} windows into the current window and group them?`)) return;
-  const winId = await currentWindowId();
-  const res = await chrome.runtime.sendMessage({ type: "merge-all-windows", windowId: winId });
-  setStatus(res?.error ? res.error : `Merged ${res.moved} tab${res.moved === 1 ? "" : "s"} into this window.`);
-  scheduleRender();
 });
 
 undoBtn.addEventListener("click", async () => {
-  const winId = await currentWindowId();
-  const res = await chrome.runtime.sendMessage({ type: "undo-window-action", windowId: winId });
-  setStatus(res?.error ? res.error : "Restored previous tab groups.");
-  scheduleRender();
+  try {
+    const winId = await currentWindowId();
+    const res = await chrome.runtime.sendMessage({ type: "undo-window-action", windowId: winId });
+    if (res?.error) throw new Error(res.error);
+    setStatus("Restored previous tab groups.");
+    scheduleRender();
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : "Could not undo last action.");
+  }
 });
 
 chrome.tabs.onCreated.addListener(scheduleRender);
@@ -399,4 +452,4 @@ chrome.tabGroups.onCreated?.addListener(scheduleRender);
 chrome.tabGroups.onRemoved?.addListener(scheduleRender);
 chrome.tabGroups.onUpdated?.addListener(scheduleRender);
 
-renderDashboard();
+renderDashboard().catch((err) => console.warn("Side panel render failed", err));
