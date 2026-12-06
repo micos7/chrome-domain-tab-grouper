@@ -43,6 +43,11 @@ Automatically organize and manage Chrome browser tabs and tab groups locally by 
 **Primary Language** [REQUIRED]
 English
 
+**Official URL / Homepage URL / Support URL**
+- **Official URL**: Leave set to **None** (requires Google Search Console domain verification, which cannot be done for `github.com`; optional unless you host a verified custom domain or GitHub Pages site at `https://micos7.github.io/chrome-domain-tab-grouper/`).
+- **Homepage URL**: `https://github.com/micos7/chrome-domain-tab-grouper`
+- **Support URL**: `https://github.com/micos7/chrome-domain-tab-grouper/issues`
+
 ---
 
 ## Graphics & Assets
@@ -50,11 +55,11 @@ English
 | Asset | Dimensions | Status | Filename |
 |-------|-----------|--------|----------|
 | Store Icon [REQUIRED] | 128×128 PNG | ✅ Ready | `icons/icon-128.png` |
-| Screenshot 1 [REQUIRED] | 1280×800 or 640×400 | ⬜ Not created | |
-| Screenshot 2 [RECOMMENDED] | 1280×800 or 640×400 | ⬜ Not created | |
-| Screenshot 3 [RECOMMENDED] | 1280×800 or 640×400 | ⬜ Not created | |
-| Screenshot 4 | 1280×800 or 640×400 | ⬜ Not created | |
-| Small Promo Tile [RECOMMENDED] | 440×280 | ⬜ Not created | |
+| Screenshot 1 [REQUIRED] | 1280×800 PNG (24-bit RGB) | ✅ Ready | `store-assets/screenshot-1-sidepanel.png` |
+| Screenshot 2 [RECOMMENDED] | 1280×800 PNG (24-bit RGB) | ✅ Ready | `store-assets/screenshot-2-popup.png` |
+| Screenshot 3 [RECOMMENDED] | 1280×800 PNG (24-bit RGB) | ✅ Ready | `store-assets/screenshot-3-rules.png` |
+| Screenshot 4 | 1280×800 PNG (24-bit RGB) | ✅ Ready | `store-assets/screenshot-4-memory-workspaces.png` |
+| Small Promo Tile [RECOMMENDED] | 440×280 PNG (24-bit RGB) | ✅ Ready | `store-assets/promo-small-440x280.png` |
 
 ### Screenshot Notes
 - Screenshot 1: Chrome window showing color-coded tab groups alongside the open Side Panel Dashboard filtering tabs.
@@ -117,7 +122,7 @@ zip -r domain-tab-grouper-3.0.0.zip \
   sidepanel.html sidepanel.css sidepanel.js \
   icons/
 ```
-Verify the ZIP does NOT include `.git/`, `tests/`, `README.md`, `CHROMEWEBSTORE.md`, `PRIVACY.md`, or `.gitignore`.
+Verify the ZIP does NOT include `.git/`, `tests/`, `store-assets/`, `README.md`, `CHROMEWEBSTORE.md`, `PRIVACY.md`, or `.gitignore`.
 
 ---
 
