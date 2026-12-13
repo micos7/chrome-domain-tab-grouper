@@ -34,6 +34,7 @@ const undoInProgressWindowIds = new Set();
 const scheduledGroupSorts = new Map();
 const scheduledNavRegroups = new Map();
 const scheduledWindowCleanups = new Map();
+const scheduledWindowAttaches = new Map();
 const windowGroupingQueues = new Map();
 const startupRestoredTabIds = new Set();
 let startupRestoreInProgress = false;
@@ -192,6 +193,72 @@ function scheduleWindowCleanup(windowId) {
     await cleanupSmallGroups(windowId).catch((error) => console.warn("Could not clean up small groups", error));
   }, 150);
   scheduledWindowCleanups.set(windowId, timer);
+}
+
+function scheduleAttachedTabGrouping(windowId, tabId) {
+  if (windowId === undefined) return;
+  const cleanupTimer = scheduledWindowCleanups.get(windowId);
+  if (cleanupTimer) {
+    clearTimeout(cleanupTimer);
+    scheduledWindowCleanups.delete(windowId);
+  }
+  const existing = scheduledWindowAttaches.get(windowId);
+  const tabIds = existing?.tabIds ?? new Set();
+  if (tabId !== undefined) tabIds.add(tabId);
+  if (existing?.timer) clearTimeout(existing.timer);
+  const timer = setTimeout(async () => {
+    scheduledWindowAttaches.delete(windowId);
+    await handleAttachedTabs(windowId, [...tabIds]).catch((error) => {
+      console.warn("Could not reconcile attached tabs", error);
+    });
+  }, 150);
+  scheduledWindowAttaches.set(windowId, { timer, tabIds });
+}
+
+async function handleAttachedTabs(windowId, attachedTabIds = []) {
+  if (windowId === undefined || startupRestoreInProgress) return;
+  if (await hasSessionWindowFlag("workspaceRestoreWindowIds", windowId)) return;
+  if (await hasSessionWindowFlag("undoInProgressWindowIds", windowId)) return;
+
+  const settings = await loadSettings();
+  const incomingTabIds = new Set(attachedTabIds.filter((id) => id !== undefined && !startupRestoredTabIds.has(id)));
+
+  if (!isAutoGroupingPaused(settings) && incomingTabIds.size > 0) {
+    const [tabs, groups] = await Promise.all([
+      chrome.tabs.query({ windowId }),
+      chrome.tabGroups.query({ windowId })
+    ]);
+    const groupById = new Map(groups.map((group) => [group.id, group]));
+    const targetsToGroup = new Map();
+
+    for (const tab of tabs) {
+      if (tab.id === undefined || tab.pinned || !incomingTabIds.has(tab.id)) continue;
+      const target = resolveGroupTarget(tab, settings);
+      if (!target) continue;
+      const matchingGroups = groups.filter((group) => groupMatchesTarget(group, target));
+
+      if (tab.groupId >= 0) {
+        const currentGroup = groupById.get(tab.groupId);
+        // Merge duplicate domain groups when a grouped tab or group is moved back from another window.
+        if (currentGroup && groupMatchesTarget(currentGroup, target) && matchingGroups.length > 1) {
+          targetsToGroup.set(target.key, target);
+        }
+      } else if (settings.newTabMode === "auto-group") {
+        targetsToGroup.set(target.key, target);
+      }
+    }
+
+    for (const target of targetsToGroup.values()) {
+      await groupTabsForTarget(windowId, target, settings, {
+        waitForMetadata: false,
+        automatic: true,
+        incomingTabIds
+      });
+    }
+  }
+
+  await cleanupSmallGroups(windowId, settings);
+  await refreshWindowBadge(windowId);
 }
 
 function releaseStartupTab(tabId) {
@@ -1882,6 +1949,11 @@ chrome.windows.onRemoved?.addListener((windowId) => {
     clearTimeout(cleanupTimer);
     scheduledWindowCleanups.delete(windowId);
   }
+  const attachEntry = scheduledWindowAttaches.get(windowId);
+  if (attachEntry?.timer) {
+    clearTimeout(attachEntry.timer);
+    scheduledWindowAttaches.delete(windowId);
+  }
   workspaceRestoreWindowIds.delete(windowId);
   undoInProgressWindowIds.delete(windowId);
   windowGroupingQueues.delete(windowId);
@@ -2051,9 +2123,9 @@ chrome.tabs.onDetached?.addListener((_tabId, detachInfo) => {
   }
 });
 
-chrome.tabs.onAttached?.addListener((_tabId, attachInfo) => {
+chrome.tabs.onAttached?.addListener((tabId, attachInfo) => {
   if (attachInfo.newWindowId !== undefined) {
-    scheduleWindowCleanup(attachInfo.newWindowId);
+    scheduleAttachedTabGrouping(attachInfo.newWindowId, tabId);
   }
 });
 
@@ -2636,6 +2708,7 @@ if (typeof module !== "undefined" && module.exports) {
     updateManagedGroupTitles,
     cleanupSmallGroups,
     handleSameTabNavigationRegroup,
+    handleAttachedTabs,
     applyAutoCollapse,
     saveUndoSnapshot,
     getUndoStack,
