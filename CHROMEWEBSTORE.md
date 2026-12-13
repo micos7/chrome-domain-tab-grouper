@@ -1,6 +1,6 @@
 # Chrome Web Store Listing — Domain Tab Grouper
 
-> Last Updated: 2026-12-02
+> Last Updated: 2026-12-13
 
 ## Store Listing
 
@@ -115,7 +115,7 @@ All tab URLs, titles, rules, and saved workspaces are processed and stored stric
 
 Exclude development and metadata files when building the Chrome Web Store ZIP:
 ```bash
-zip -r domain-tab-grouper-3.0.0.zip \
+zip -r domain-tab-grouper-3.0.1.zip \
   manifest.json common.js service-worker.js \
   popup.html popup.css popup.js \
   options.html options.css options.js \
@@ -130,5 +130,6 @@ Verify the ZIP does NOT include `.git/`, `tests/`, `store-assets/`, `README.md`,
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
-| 3.0.0 | 2026-11-30 | Side Panel Dashboard, Omnibox (`tg `), Rule Engine v2 (globs/ports/title + Rule Tester), scheduled Auto-Sleep & sleep-on-collapse, lazy workspace restore & Markdown export, rolling auto-snapshots, 8-step Undo stack, tabbed popup with quick rules & Pause toggle, expanded context menus, opt-in Chrome Sync, manual group/color protection, SPA live regrouping, and service-worker test suite. | Draft |
+| 3.0.1 | 2026-12-13 | Fix duplicate tab groups when moving tabs or groups back from another window by merging duplicate groups on `chrome.tabs.onAttached`, serializing per-window grouping operations, and preferring pre-existing destination groups. | Ready |
+| 3.0.0 | 2026-11-30 | Side Panel Dashboard, Omnibox (`tg `), Rule Engine v2 (globs/ports/title + Rule Tester), scheduled Auto-Sleep & sleep-on-collapse, lazy workspace restore & Markdown export, rolling auto-snapshots, 8-step Undo stack, tabbed popup with quick rules & Pause toggle, expanded context menus, opt-in Chrome Sync, manual group/color protection, SPA live regrouping, and service-worker test suite. | Submitted |
 | 2.0.0 | 2026-11-28 | Custom groups, base-domain combining, Focus Mode, duplicate review, manual sleep, single-step Undo, workspaces, JSON backup/restore. | Draft |
