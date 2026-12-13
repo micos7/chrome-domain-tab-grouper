@@ -247,6 +247,10 @@ function createChromeMock() {
           const tab = state.tabs.get(id);
           if (tab) tab.groupId = gid;
         }
+        for (const existingGid of [...state.groups.keys()]) {
+          const hasTabs = [...state.tabs.values()].some((t) => t.groupId === existingGid);
+          if (!hasTabs) state.groups.delete(existingGid);
+        }
         return gid;
       },
       async ungroup(ids) {
@@ -543,4 +547,91 @@ test("commands.onCommand open-side-panel invokes chrome.sidePanel.open synchrono
   } finally {
     chromeMock.sidePanel.open = originalOpen;
   }
+});
+
+test("handleAttachedTabs merges duplicate group brought from another window into pre-existing group", async () => {
+  chromeMock._reset();
+  chromeMock._addWindow({ id: 1 });
+  await chromeMock.storage.local.set({ managedDomains: ["github.com"], showTabCount: true });
+
+  // Pre-existing group in Window 1 has a HIGHER id than the incoming group from Window 2.
+  const existingGroup = chromeMock._addGroup({ id: 30, windowId: 1, title: "github.com (2)", color: "purple" });
+  const existingTab1 = chromeMock._addTab({ windowId: 1, url: "https://github.com/org/one", groupId: existingGroup.id });
+  const existingTab2 = chromeMock._addTab({ windowId: 1, url: "https://github.com/org/two", groupId: existingGroup.id });
+
+  // Incoming tab moved from Window 2 arrives inside a duplicate group with a LOWER id.
+  const incomingGroup = chromeMock._addGroup({ id: 12, windowId: 1, title: "github.com (1)", color: "blue" });
+  const incomingTab = chromeMock._addTab({ windowId: 1, url: "https://github.com/org/three", groupId: incomingGroup.id });
+
+  await sw.handleAttachedTabs(1, [incomingTab.id]);
+
+  // All 3 tabs should be in Window 1's pre-existing group, preserving its ID and color.
+  assert.equal(chromeMock._state.tabs.get(existingTab1.id).groupId, existingGroup.id);
+  assert.equal(chromeMock._state.tabs.get(existingTab2.id).groupId, existingGroup.id);
+  assert.equal(chromeMock._state.tabs.get(incomingTab.id).groupId, existingGroup.id);
+  assert.equal(chromeMock._state.groups.size, 1);
+  assert.equal(chromeMock._state.groups.get(existingGroup.id).color, "purple");
+  assert.equal(chromeMock._state.groups.get(existingGroup.id).title, "github.com (3)");
+});
+
+test("handleAttachedTabs joins ungrouped attached tab to existing domain group in auto-group mode", async () => {
+  chromeMock._reset();
+  chromeMock._addWindow({ id: 1 });
+  await chromeMock.storage.local.set({ managedDomains: ["github.com"], newTabMode: "auto-group" });
+
+  const existingGroup = chromeMock._addGroup({ id: 20, windowId: 1, title: "github.com", color: "cyan" });
+  const existingTab = chromeMock._addTab({ windowId: 1, url: "https://github.com/org/one", groupId: existingGroup.id });
+  const attachedTab = chromeMock._addTab({ windowId: 1, url: "https://github.com/org/two", groupId: -1 });
+
+  await sw.handleAttachedTabs(1, [attachedTab.id]);
+
+  assert.equal(chromeMock._state.tabs.get(existingTab.id).groupId, existingGroup.id);
+  assert.equal(chromeMock._state.tabs.get(attachedTab.id).groupId, existingGroup.id);
+  assert.equal(chromeMock._state.groups.size, 1);
+});
+
+test("handleAttachedTabs respects manual groups, pause state, and off mode for ungrouped tabs", async () => {
+  chromeMock._reset();
+  chromeMock._addWindow({ id: 1 });
+  await chromeMock.storage.local.set({ managedDomains: ["github.com"], newTabMode: "auto-group" });
+
+  const ghGroup = chromeMock._addGroup({ id: 20, windowId: 1, title: "github.com", color: "blue" });
+  chromeMock._addTab({ windowId: 1, url: "https://github.com/org/one", groupId: ghGroup.id });
+  const manualGroup = chromeMock._addGroup({ id: 50, windowId: 1, title: "Research", color: "green" });
+  const droppedInManual = chromeMock._addTab({ windowId: 1, url: "https://github.com/org/notes", groupId: manualGroup.id });
+
+  await sw.handleAttachedTabs(1, [droppedInManual.id]);
+  assert.equal(chromeMock._state.tabs.get(droppedInManual.id).groupId, manualGroup.id);
+
+  // When auto-grouping is paused, an ungrouped attached tab is left ungrouped.
+  await sw.setAutoGroupPause(-1);
+  const pausedTab = chromeMock._addTab({ windowId: 1, url: "https://github.com/org/paused", groupId: -1 });
+  await sw.handleAttachedTabs(1, [pausedTab.id]);
+  assert.equal(chromeMock._state.tabs.get(pausedTab.id).groupId, -1);
+
+  // When unpaused but newTabMode is "off", an ungrouped attached tab is not auto-grouped.
+  await sw.setAutoGroupPause(0);
+  await chromeMock.storage.local.set({ newTabMode: "off" });
+  await sw.handleAttachedTabs(1, [pausedTab.id]);
+  assert.equal(chromeMock._state.tabs.get(pausedTab.id).groupId, -1);
+});
+
+test("groupTabsForTarget serializes concurrent calls in the same window without creating duplicate groups", async () => {
+  chromeMock._reset();
+  chromeMock._addWindow({ id: 1 });
+  const tab1 = chromeMock._addTab({ windowId: 1, url: "https://github.com/org/a" });
+  const tab2 = chromeMock._addTab({ windowId: 1, url: "https://github.com/org/b" });
+
+  const settings = await sw.loadSettings();
+  const target = globalThis.resolveGroupTarget(tab1, settings);
+
+  const [g1, g2] = await Promise.all([
+    sw.groupTabsForTarget(1, target, settings, { waitForMetadata: false, automatic: true }),
+    sw.groupTabsForTarget(1, target, settings, { waitForMetadata: false, automatic: true })
+  ]);
+
+  assert.equal(g1, g2);
+  assert.equal(chromeMock._state.groups.size, 1);
+  assert.equal(chromeMock._state.tabs.get(tab1.id).groupId, g1);
+  assert.equal(chromeMock._state.tabs.get(tab2.id).groupId, g1);
 });
